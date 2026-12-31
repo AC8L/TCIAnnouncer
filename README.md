@@ -231,7 +231,7 @@ For a real iPhone or iPad, open `apple/TCIAnnouncer.xcodeproj` and set your own 
 
 "Mac" is one Apple silicon Mac. Bonjour was checked with `dns-sd`, `avahi-browse`, `avahi-resolve` and a small test client of our own, not with a real TCI program.
 
-The one-interface rule was added late. The rows for the iOS app, the first row for the Mac app and the Linux run of the Go tests are from before it. All rows for the two apps are from before the **Delete** button in the edit window.
+The one-interface rule was added late. The rows for the iOS app, the first row for the Mac app and the Linux run of the Go tests are from before it. The rows for the iOS app, the first row for the Mac app and the "opened the Finder way" row are from before the **Delete** button in the edit window. The Release builds and the "Mac app serving a client" row were run on the final code.
 
 | What | How | Result |
 |---|---|---|
