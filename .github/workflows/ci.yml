@@ -56,4 +56,4 @@ jobs:
         run: >-
           xcodebuild -project apple/TCIAnnouncer.xcodeproj -scheme TCIAnnouncer
           -destination 'generic/platform=iOS Simulator'
-          -derivedDataPath build/apple CODE_SIGNING_ALLOWED=NO build
+          -configuration Release -derivedDataPath build/apple CODE_SIGNING_ALLOWED=NO build

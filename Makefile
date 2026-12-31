@@ -1,6 +1,6 @@
 VERSION := $(shell cat VERSION)
 DIST_BUILD := go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)"
-APPLE_BUILD := xcodebuild -project apple/TCIAnnouncer.xcodeproj -scheme TCIAnnouncer -derivedDataPath build/apple
+APPLE_BUILD := xcodebuild -project apple/TCIAnnouncer.xcodeproj -scheme TCIAnnouncer -configuration Release -derivedDataPath build/apple
 
 .PHONY: build test dist apple-test apple-build clean
 

@@ -84,8 +84,10 @@ ports) share one `tci-<ip>.local` record. Removing one keeps the record for
 the other.
 
 **Name collision:** when another service on the network already has the
-instance name, the backend's own renaming is used (Bonjour: `Name (2)`;
-Avahi: `Name #2`) and the name actually announced is shown to the user.
+instance name, the backend's own renaming is used (Bonjour, `dns_sd`:
+`Name (2)`; Avahi: `Name #2`) and the name actually announced is shown to the
+user. The Go program's built-in responder does **not** rename (a limit of the
+library: it detects no conflicts) and reports the requested name.
 
 ## 4. TCI probe (identical rules in Go and Swift)
 
@@ -157,7 +159,9 @@ and §4 are the contract that keeps the two alike.
   interfaces only when a service is registered, so the backend compares the
   interface addresses every 10 s and registers everything again when they
   change (a laptop that joins Wi-Fi after the program started). Record TTL
-  120 s.
+  120 s. A proxy host name (`tci-<ip>.local`) is not answered to a direct
+  A / AAAA query; the address travels as an additional record with the SRV
+  answer (Apple's resolver resolved it in our check).
 - **Avahi backend:** one entry group per announcement; `AddService` with the
   host of §3; `AddAddress` (flag no-reverse) for a proxy record, shared per
   IP; a collision takes `GetAlternativeServiceName` and tries again (at most
@@ -195,7 +199,10 @@ for input, 404 for an unknown id.
 - Probe through `NWConnection` with the WebSocket protocol (not `URLSession`:
   App Transport Security would refuse `ws://`).
 - Settings in UserDefaults under `announcements.v1`, as a JSON **string**
-  (so a launch argument `-announcements.v1 '<json>'` seeds it in a test run).
+  (so a launch argument can seed it in a test run). The argument's value must
+  be a quoted JSON *string*, because Foundation reads a bare JSON array as a
+  property list and ignores it:
+  `-announcements.v1 '"[{\"id\":\"aaaaaaaa\",\"name\":\"tcia-app-mac\",\"host\":\"192.0.2.40\",\"port\":40001,\"enabled\":true}]"'`
 - macOS: a window, plus a menu bar item (the announcer keeps running with
   the window closed), plus "Launch at login" (`SMAppService`). App Sandbox
   with the network client and server entitlements.
