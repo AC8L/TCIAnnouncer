@@ -113,6 +113,9 @@ machines are not affected. So:
 - It falls back to **all interfaces** when the name does not resolve, there
   is no route, or the interface found is loopback, point-to-point or does not
   do multicast.
+- A host name that resolved before and now does not (a sleeping iPad) keeps
+  the interface it had. Only a name that has never resolved is on all
+  interfaces.
 - The choice is made again at least every 60 seconds, and in the Apple app also when
   the network path changes. A different answer registers the announcement
   again on the new interface.
@@ -126,7 +129,11 @@ machines are not affected. So:
   name is different. A **local** announcement in the built-in responder is
   therefore one registration on all interfaces under the program's own host
   name, `tci-<machine>.local`, with no fixed address: the library then
-  answers with the addresses of the interface the question came in on.
+  answers with the addresses of the interface the question came in on
+  (measured on macOS and, with two networks, on Linux). On Windows the
+  library cannot tell which interface a question came in on, so there the
+  registration carries all usable IPv4 addresses of the machine (from
+  reading the library; not run on Windows).
   `<machine>` is this machine's host name up to the first dot, lower-cased,
   every character outside `a-z 0-9 -` replaced by `-`, leading and trailing
   `-` removed, cut to 59 bytes; `host` when nothing is left.
