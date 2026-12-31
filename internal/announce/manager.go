@@ -94,6 +94,9 @@ func (m *Manager) Apply(list []config.Announcement) {
 func (m *Manager) publish(e *entry) {
 	t, err := target.Classify(e.ann.Host)
 	if err == nil {
+		if t.Kind == target.IP && ownAddress(t.IP) {
+			t = target.Target{Kind: target.Local}
+		}
 		svc := Service{Instance: e.ann.Name, Port: e.ann.Port, Target: t}
 		e.pub, err = m.backend.Publish(svc, func(s State) { m.report(e, s) })
 	}

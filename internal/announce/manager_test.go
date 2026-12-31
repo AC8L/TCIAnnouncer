@@ -2,6 +2,7 @@ package announce
 
 import (
 	"errors"
+	"net/netip"
 	"slices"
 	"sync"
 	"testing"
@@ -48,10 +49,19 @@ func ann(id, name, host string, port int) config.Announcement {
 
 func newTestManager(t *testing.T) (*Manager, *fakeBackend) {
 	t.Helper()
+	ownsAddresses(t) // none, whatever this computer's addresses are
 	b := &fakeBackend{}
 	m := NewManager(b)
 	t.Cleanup(func() { m.Close() })
 	return m, b
+}
+
+// ownsAddresses makes these, and no others, the computer's own addresses.
+func ownsAddresses(t *testing.T, own ...string) {
+	t.Helper()
+	was := ownAddress
+	t.Cleanup(func() { ownAddress = was })
+	ownAddress = func(ip netip.Addr) bool { return slices.Contains(own, ip.String()) }
 }
 
 func wantStatus(t *testing.T, m *Manager, id string, want Status) {
@@ -224,5 +234,17 @@ func TestSelect(t *testing.T) {
 	}
 	if _, err := Select("nonsense"); err == nil {
 		t.Error("Select(nonsense) did not fail")
+	}
+}
+
+func TestOwnAddressIsPublishedAsLocal(t *testing.T) {
+	m, b := newTestManager(t)
+	ownsAddresses(t, "192.168.1.5")
+	m.Apply([]config.Announcement{ann("1", "A", "192.168.1.5", 40001), ann("2", "B", "192.168.1.6", 40001)})
+
+	want := []target.Target{{Kind: target.Local}, {Kind: target.IP, IP: netip.MustParseAddr("192.168.1.6")}}
+	got := []target.Target{b.pubs[0].svc.Target, b.pubs[1].svc.Target}
+	if !slices.Equal(got, want) {
+		t.Errorf("targets = %+v, want %+v", got, want)
 	}
 }

@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"net/netip"
 	"os"
-	"slices"
 	"testing"
 	"time"
 
@@ -53,7 +52,7 @@ func browse(t *testing.T, instance string) *zeroconf.ServiceEntry {
 	return found
 }
 
-func TestBuiltinOnTheWire(t *testing.T) {
+func TestBuiltinMDNSProxy(t *testing.T) {
 	needMDNS(t)
 	b := NewBuiltin()
 	defer b.Close()
@@ -80,25 +79,37 @@ func TestBuiltinOnTheWire(t *testing.T) {
 	}
 }
 
-// A computer named like "name.lan" must still be published as name.local.
-func TestSelfWithDomainOnTheWire(t *testing.T) {
+// A local service is published under an address of this computer, never under
+// its host name.
+func TestBuiltinMDNSLocal(t *testing.T) {
 	needMDNS(t)
-	instance := randomInstance()
-	s, err := registerSelf(instance+".lan", instance, 40001)
+	list, err := localInterfaces()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Shutdown()
+	if len(list) == 0 {
+		t.Skip("this computer has no usable network interface")
+	}
+	b := NewBuiltin()
+	defer b.Close()
+
+	instance := randomInstance()
+	states := make(chan State, 16)
+	if _, err := b.Publish(Service{Instance: instance, Port: 40001}, func(s State) { states <- s }); err != nil {
+		t.Fatal(err)
+	}
+	if s := next(t, states); !s.Announced {
+		t.Fatalf("state = %+v, want announced", s)
+	}
 
 	e := browse(t, instance)
-	if e.HostName != instance+".local." {
-		t.Errorf("host = %q, want %q", e.HostName, instance+".local.")
+	for _, i := range list {
+		if e.HostName == target.ProxyLabel(i.addr)+".local." {
+			if len(e.AddrIPv4) != 1 || e.AddrIPv4[0].String() != i.addr.String() {
+				t.Errorf("found IPv4 %v on %s, want %s", e.AddrIPv4, e.HostName, i.addr)
+			}
+			return
+		}
 	}
-	var got []string
-	for _, ip := range append(e.AddrIPv4, e.AddrIPv6...) {
-		got = append(got, ip.String())
-	}
-	if own := ownAddresses(); !slices.ContainsFunc(got, func(a string) bool { return slices.Contains(own, a) }) {
-		t.Errorf("addresses = %v, want one of %v", got, own)
-	}
+	t.Errorf("host = %q, want the proxy name of one of %v", e.HostName, list)
 }
