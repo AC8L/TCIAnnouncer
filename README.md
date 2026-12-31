@@ -54,19 +54,22 @@ It only announces. It never carries TCI traffic: your program connects straight 
 
 The announcer does not have to run on the same machine as the TCI server. Both must be reachable on your local network.
 
-For Windows, Linux and the Raspberry Pi, download the program from the [Releases page](https://github.com/AC8L/TCIAnnouncer/releases/latest). Each download is an archive with the program in a folder. The Mac and iOS app is not there: you build it yourself with Xcode. Nothing is signed.
+Download the Mac app, or the program for Windows, Linux and the Raspberry Pi, from the [Releases page](https://github.com/AC8L/TCIAnnouncer/releases/latest). Each download is an archive with one folder. The iPhone and iPad app is not there: you build it yourself with Xcode. Nothing is signed with a developer certificate.
 
 ## Quick start
 
 ### Mac
 
-1. With Xcode installed, run `make apple-build` in this folder.
-2. In Finder, open `build/apple/Build/Products/Release` and double-click **TCI Announcer**. If no window appears, click the menu bar icon, then **Open TCI Announcer**.
-3. Start your TCI server, then switch to the app. It shows "Found ... on this device". Click **Announce it**, check the fields, and click **Announce**.
+1. From the [Releases page](https://github.com/AC8L/TCIAnnouncer/releases/latest), download the `tci-announcer-app` zip. Unpack it and move **TCI Announcer** to your Applications folder.
+2. Double-click it. The app is not signed with an Apple developer certificate, so macOS refuses the first time. Close the message, open System Settings, then Privacy & Security, scroll down and click **Open Anyway**. Opening a downloaded copy was not tried; this is how macOS treats any unsigned app.
+3. If no window appears, click the menu bar icon, then **Open TCI Announcer**.
+4. Start your TCI server, then switch to the app. It shows "Found ... on this device". Click **Announce it**, check the fields, and click **Announce**.
 
 If you do not see "Found", click **+** and fill in the form yourself.
 
-After you rebuild the app, macOS may hold it when you open it from Finder: no window, and nothing is announced. Look for a system question and answer it. See [Mac: first start after a rebuild](#mac-first-start-after-a-rebuild).
+To build the app yourself instead, run `make apple-build` with Xcode installed. The app is then in `build/apple/Build/Products/Release`.
+
+If another copy of the app has run on this Mac before (an earlier build, or a download after your own build), macOS may hold the new one when you open it from Finder: no window, and nothing is announced. Look for a system question and answer it. See [Mac: first start after a rebuild](#mac-first-start-after-a-rebuild).
 
 Closing the window does not stop the app. It keeps announcing, with an icon in the menu bar. The menu there has **Open TCI Announcer**, **Launch at Login** and **Quit**. To delete an announcement, click **Edit**, then **Delete**, or right-click it.
 
@@ -253,7 +256,7 @@ Settings file, unless you give `--config`:
 
 ## Building from source
 
-You need this only for the Mac and iOS app, or to change the program. The programs on the Releases page are the ones `make dist` builds.
+You need this only for the iPhone and iPad app, or to change the program or the app. The programs on the Releases page are the ones `make dist` builds. The Mac app there is the macOS build of `make apple-build`, made for both Apple silicon and Intel.
 
 You need Go 1.27.4 or newer. For the app you need Xcode (tested with 27.3).
 
@@ -297,11 +300,13 @@ The one-interface rule was added late. The rows for the iOS app, the first row f
 | Unit file for the Pi | `systemd-analyze verify` in Debian | no errors |
 | Automatic checks on GitHub (CI) | the Go tests on Linux, Windows and macOS, `make dist`, the Avahi script, `make apple-test` and both app builds. The real Bonjour tests are switched off there, except in the Avahi script | passed |
 | Downloads of release 0.1.0 | downloaded from the Releases page and compared with `SHA256SUMS`. Before upload: the Apple silicon Mac program asked for its version; the three Linux programs started in Debian containers (the `armv6` one in an ARMv7 container) | checksums matched; version 0.1.0; each Linux program printed its settings page address. The page was not opened there |
+| Mac app in release 0.1.0 | the zip unpacked again on the Mac; `codesign --verify`, `spctl --assess`. The app was not started | version 0.1.0, for Apple silicon and Intel; the "Sign to Run Locally" signature is valid; macOS's check of downloaded apps rejects it, so the first start needs **Open Anyway** |
 
 ### Not tested
 
 - The program started on Windows, including the one-interface choice there. Only the Go tests ran on Windows (on GitHub), without the real Bonjour tests.
 - The Windows programs and the Intel Mac program from the release: they were built and never run. A Mac program opened after a download: macOS may block it, because it is not signed.
+- The Mac app from the release opened after a download, and the **Open Anyway** steps.
 - A real Raspberry Pi. The Avahi path ran in a Debian arm64 container. The 32-bit ARM program was only started, in a container.
 - A real iPhone or iPad (Simulator only), and an iPad layout.
 - The iOS local network permission question, and keeping announcements alive in the background.
