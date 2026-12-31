@@ -1,0 +1,205 @@
+:root {
+  --ground: #f2f4f3;
+  --surface: #ffffff;
+  --ink: #15201d;
+  --muted: #53615c;
+  --line: #cbd3d0;
+  --edge: #7d8a86;
+  --accent: #0b6a55;
+  --on-accent: #ffffff;
+  --warn: #7a4b00;
+  --bad: #a4261a;
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ground: #131816;
+    --surface: #1c2321;
+    --ink: #e5ebe8;
+    --muted: #a3b0ab;
+    --line: #333d3a;
+    --edge: #76857f;
+    --accent: #5ecfaf;
+    --on-accent: #0c1c17;
+    --warn: #e9b65c;
+    --bad: #ff9a8d;
+  }
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+body {
+  margin: 0 auto;
+  max-width: 40rem;
+  padding: 1.5rem 1rem 3rem;
+  background: var(--ground);
+  color: var(--ink);
+  font: 1rem/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  overflow-wrap: anywhere; /* long names and host names must not widen a phone */
+}
+
+h1 { margin: 0; font-size: 1.5rem; line-height: 1.2; }
+h2 { margin: 2rem 0 0.75rem; font-size: 1.125rem; }
+p { margin: 0; }
+#about, .hint, .address { color: var(--muted); font-size: 0.9rem; }
+
+.alert {
+  margin: 0.75rem 0;
+  padding: 0.6rem 0.75rem;
+  border: 2px solid var(--bad);
+  border-radius: 6px;
+  color: var(--bad);
+}
+.alert::before { content: "! "; font-weight: 700; }
+
+/* The list */
+
+#empty { color: var(--muted); }
+
+#announcements { margin: 0; padding: 0; list-style: none; }
+#announcements:not(:empty) {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+#announcements li {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0.25rem 1rem;
+  padding: 0.85rem 1rem;
+}
+#announcements li + li { border-top: 1px solid var(--line); }
+
+.what { min-width: 0; }
+.name { font-weight: 600; }
+.address { font-variant-numeric: tabular-nums; }
+
+.status { display: flex; align-items: baseline; gap: 0.5rem; margin-top: 0.35rem; }
+
+/* The mark differs in shape as well as colour; the words say it too. */
+.mark {
+  flex: none;
+  width: 0.7rem;
+  height: 0.7rem;
+  border: 2px solid var(--muted);
+  border-radius: 50%;
+}
+[data-state="announcing"] .mark {
+  border-color: var(--accent);
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 3px var(--accent);
+}
+[data-state="starting"] .mark { border-style: dotted; }
+[data-state="error"] .mark { border-color: var(--bad); background: var(--bad); border-radius: 0; }
+[data-state="error"] .status { color: var(--bad); }
+[data-state="disabled"] .status { color: var(--muted); }
+
+.actions { grid-column: 1 / -1; display: flex; gap: 0.5rem; margin-top: 0.4rem; }
+
+.switch {
+  position: relative;
+  align-self: start;
+  width: 3rem;
+  height: 2rem;
+  cursor: pointer;
+}
+.switch input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.track {
+  position: absolute;
+  inset: 0.25rem 0;
+  border: 2px solid var(--edge);
+  border-radius: 1rem;
+  pointer-events: none;
+}
+.track::after {
+  content: "";
+  position: absolute;
+  top: 0.15rem;
+  left: 0.15rem;
+  width: 0.9rem;
+  height: 0.9rem;
+  border-radius: 50%;
+  background: var(--edge);
+}
+input:checked + .track { background: var(--accent); border-color: var(--accent); }
+input:checked + .track::after { left: auto; right: 0.15rem; background: var(--on-accent); }
+input:focus-visible + .track { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+.hidden-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The form */
+
+#detected-note { margin-bottom: 1rem; padding-left: 0.75rem; border-left: 4px solid var(--accent); }
+.warning { margin-top: 0.35rem; color: var(--warn); }
+.warning::before { content: "Warning: "; font-weight: 700; }
+
+.row { display: flex; flex-wrap: wrap; gap: 0 0.75rem; }
+.host { flex: 1 1 18rem; } /* on a phone the port goes below, so the hint in the box fits */
+.port { flex: 0 1 7rem; }
+
+.field { margin-bottom: 0.75rem; }
+label { display: block; }
+.field label { margin-bottom: 0.25rem; font-weight: 600; font-size: 0.9rem; }
+
+input[type="text"] {
+  width: 100%;
+  min-height: 2.75rem;
+  padding: 0.5rem 0.65rem;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+}
+input::placeholder { color: var(--muted); font-size: 0.9rem; }
+input[aria-invalid="true"] { border: 2px solid var(--bad); }
+
+.hint { margin: -0.35rem 0 0.75rem; }
+#test-result:not(:empty) { margin-bottom: 0.75rem; }
+#test-result[data-ok="true"] { color: var(--accent); }
+#test-result[data-ok="false"] { color: var(--bad); }
+
+.buttons { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+
+button {
+  min-height: 2.75rem;
+  padding: 0.4rem 1rem;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+button:hover { border-color: var(--ink); }
+button.primary { border-color: var(--accent); background: var(--accent); color: var(--on-accent); font-weight: 600; }
+button[aria-disabled="true"] { opacity: 0.6; cursor: progress; }
+.actions button { min-height: 2.25rem; padding: 0.2rem 0.8rem; font-size: 0.9rem; }
+
+button:focus-visible,
+input[type="text"]:focus-visible,
+h2:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+/* System colours replace ours here; keep the switch readable. */
+@media (forced-colors: active) {
+  .track::after, .mark { forced-color-adjust: none; background: CanvasText; }
+  .mark { border-color: CanvasText; }
+  [data-state="disabled"] .mark, [data-state="starting"] .mark { background: Canvas; }
+  input:checked + .track { border-color: Highlight; }
+  input:checked + .track::after { background: Highlight; }
+}

@@ -1,0 +1,18 @@
+[Unit]
+Description=TCI Announcer (announces TCI radio servers by Bonjour)
+After=network-online.target avahi-daemon.service
+Wants=network-online.target
+
+[Service]
+# The settings page listens on every address and has no login.
+ExecStart=/usr/local/bin/tci-announcer --no-browser --listen 0.0.0.0:8737 --config /var/lib/tci-announcer/config.json
+DynamicUser=yes
+StateDirectory=tci-announcer
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

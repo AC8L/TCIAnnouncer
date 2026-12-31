@@ -1,0 +1,68 @@
+name: CI
+
+# Not on every push: a branch with a pull request would run twice.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      # The race detector needs cgo and a C compiler, not a given on Windows.
+      - if: runner.os != 'Windows'
+        run: go test -race ./...
+      - if: runner.os == 'Windows'
+        run: go test ./...
+
+  dist:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: make dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  avahi:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: scripts/test-avahi-docker.sh
+
+  apple:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: make apple-test
+      - name: Build for macOS
+        run: >-
+          xcodebuild -project apple/TCIAnnouncer.xcodeproj -scheme TCIAnnouncer
+          -destination 'generic/platform=macOS'
+          -configuration Release -derivedDataPath build/apple CODE_SIGNING_ALLOWED=NO build
+      - name: Build for the iOS Simulator
+        run: >-
+          xcodebuild -project apple/TCIAnnouncer.xcodeproj -scheme TCIAnnouncer
+          -destination 'generic/platform=iOS Simulator'
+          -configuration Release -derivedDataPath build/apple CODE_SIGNING_ALLOWED=NO build
