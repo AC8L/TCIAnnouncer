@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/miekg/dns"
+
 	"github.com/AC8L/TCIAnnouncer/internal/target"
 )
 
@@ -234,6 +236,17 @@ func wantError(t *testing.T, states <-chan State, contains string) {
 	s := next(t, states)
 	if s.Announced || s.Err == nil || !strings.Contains(s.Err.Error(), contains) {
 		t.Errorf("state = %+v, want an error containing %q", s, contains)
+	}
+}
+
+const noAnnounce = "cannot announce on this network: check that this computer is connected (will try again)"
+
+// wantPlainError wants exactly this line: the user reads it as it is, so
+// nothing of the library's or the system's own error may be in it.
+func wantPlainError(t *testing.T, states <-chan State, want string) {
+	t.Helper()
+	if s := next(t, states); s.Announced || s.Err == nil || s.Err.Error() != want {
+		t.Errorf("state = %+v, want the error %q", s, want)
 	}
 }
 
@@ -463,6 +476,81 @@ func TestHostnameUnresolvedRetries(t *testing.T) {
 	}
 }
 
+func TestLookupErrorIsPlain(t *testing.T) {
+	b, f := newTestBuiltin(t)
+	f.resolveErr = errors.New("lookup flexpad.local: no such host")
+	_, states := publish(t, b, "A", 40001, "flexpad")
+	wantPlainError(t, states, "cannot find the address of flexpad.local: check the name, or enter an IP address (will try again)")
+}
+
+// The library's own check comes too late: it reports nothing when a name cannot
+// be sent.
+func TestUnsendableNameIsState(t *testing.T) {
+	f := newFakeNet()
+	d := f.deps()
+	d.register = zeroconfRegister
+	b := newBuiltin(d)
+	t.Cleanup(func() { b.Close() })
+	for _, name := range []string{strings.Repeat("a", 64), "ends in a dot."} {
+		_, states := publish(t, b, name, 40001, "192.0.2.10")
+		wantPlainError(t, states, "this name cannot be announced: choose another name")
+	}
+}
+
+func TestEscapeInstance(t *testing.T) {
+	for in, want := range map[string]string{
+		"tcia-e2e-plain":              `tcia-e2e-plain`,
+		"TCI at 192.0.2.30":           `TCI\ at\ 192\.0\.2\.30`,
+		".a..b":                       `\.a\.\.b`,
+		`back\slash \065`:             `back\\slash\ \\065`,
+		`(it's; "me" @home)`:          `\(it\'s\;\ \"me\"\ \@home\)`,
+		"ünï":                         `\195\188n\195\175`,
+		"a\x7f$":                      `a\127$`,
+		strings.Repeat("a", 63):       strings.Repeat("a", 63),
+		strings.Repeat("ü", 31):       strings.Repeat(`\195\188`, 31),
+		strings.Repeat(".", 62) + "x": strings.Repeat(`\.`, 62) + "x",
+	} {
+		got, err := escapeInstance(in)
+		if err != nil || got != want {
+			t.Errorf("escapeInstance(%q) = %q, %v, want %q", in, got, err, want)
+			continue
+		}
+		// One label on the wire, holding the name's own bytes, and the same
+		// string again when a question for it is read.
+		full := got + "._tci._tcp.local."
+		wire := make([]byte, 255)
+		n, err := dns.PackDomainName(full, wire, 0, nil, false)
+		if err != nil {
+			t.Errorf("%q does not pack: %v", full, err)
+			continue
+		}
+		if label := string(wire[1 : 1+int(wire[0])]); label != in {
+			t.Errorf("%q: first label on the wire = %q", in, label)
+		}
+		if back, _, err := dns.UnpackDomainName(wire[:n], 0); err != nil || back != full {
+			t.Errorf("%q unpacks to %q, %v", full, back, err)
+		}
+	}
+	for _, in := range []string{"", strings.Repeat("a", 64), "a.", "."} {
+		if got, err := escapeInstance(in); err == nil {
+			t.Errorf("escapeInstance(%q) = %q, want an error", in, got)
+		}
+	}
+}
+
+// The zone of a link-local answer says which interface it is on: see plan.
+func TestAddrsOfKeepsZone(t *testing.T) {
+	got := addrsOf([]net.IPAddr{
+		{IP: net.ParseIP("fe80::9"), Zone: "en1"},
+		{IP: net.ParseIP("192.168.1.60")}, // 16 bytes long
+		{IP: net.IP{1, 2, 3}},
+		{IP: net.ParseIP("2001:db8::1")},
+	})
+	if want := addrs("fe80::9%en1", "192.168.1.60", "2001:db8::1"); !slices.Equal(got, want) {
+		t.Errorf("addrsOf = %v, want %v", got, want)
+	}
+}
+
 func TestHostnameReResolveOnChange(t *testing.T) {
 	b, f := newTestBuiltin(t)
 	f.addrs = addrs("192.168.1.60")
@@ -511,7 +599,7 @@ func TestRegisterErrorIsState(t *testing.T) {
 	b, f := newTestBuiltin(t)
 	f.registerErr = errors.New("no supported interface")
 	_, states := publish(t, b, "A", 40001, "localhost")
-	wantError(t, states, "no supported interface")
+	wantPlainError(t, states, noAnnounce)
 
 	ticks(b, 3)
 	wantLog(t, f)
@@ -643,7 +731,7 @@ func TestFailedReRegistrationKeepsSharedAddress(t *testing.T) {
 		// and again for the interface change
 		stop(reg("B", 50001, "192.168.1.50")),
 		reg("B", 50001, "192.168.1.50"))
-	wantError(t, first, "register failed")
+	wantPlainError(t, first, noAnnounce)
 }
 
 // returns fails the test when f has not returned after a second.
@@ -813,7 +901,7 @@ func TestRegisterErrorIsTriedAgainAfterAMinute(t *testing.T) {
 			b, f := newTestBuiltin(t)
 			f.failRegisters = 1
 			_, states := publish(t, b, "A", 40001, host)
-			wantError(t, states, "register failed")
+			wantPlainError(t, states, noAnnounce)
 
 			ticks(b, 5)
 			wantLog(t, f)
@@ -849,7 +937,7 @@ func TestInterfaceReadErrorWithNothingRegisteredIsState(t *testing.T) {
 	b, f := newTestBuiltin(t)
 	f.ifErr = errors.New("cannot read")
 	_, states := publish(t, b, "A", 40001, "localhost")
-	wantError(t, states, "cannot read")
+	wantPlainError(t, states, "cannot read this computer's network interfaces: check its network settings (will try again)")
 	wantLog(t, f)
 }
 

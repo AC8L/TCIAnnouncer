@@ -63,12 +63,13 @@ Test vectors (both implementations carry all of them):
 **Port:** an integer 1 to 65535.
 
 **Instance name** (the name a client lists): trimmed; 1 to 63 bytes of
-UTF-8; no control characters. Two announcements of one announcer may not have
-the same name (compared without case).
+UTF-8; no control characters; not ending with a dot (the library of the
+built-in responder cannot announce such a name). Two announcements of one
+announcer may not have the same name (compared without case).
 
 **Suggested name** (prefill only, the user can change it), with `<dev>` the
 TCI server's `device` value or `TCI` when unknown, truncated to 63 bytes on a
-character boundary:
+character boundary and without dots at the end:
 
 - local: `<dev> on <machine>` (`<machine>` = this machine's host name up to
   the first dot; `<dev>` alone when the machine name is empty)
@@ -219,8 +220,11 @@ and §4 are the contract that keeps the two alike.
 - On SIGINT / SIGTERM: withdraw every announcement (mDNS goodbye), exit 0.
 - **Built-in responder** (`github.com/libp2p/zeroconf/v2`; measured on macOS:
   its records are seen by the system's own Bonjour on the same machine). It
-  forces `.local` onto a host name, so a **hostname** target is resolved to
-  an IP by the announcer and published as an **ip** target; resolved again
+  takes the instance name as DNS text, so the announcer escapes it first
+  (`TCI at 192.0.2.30` is one label, not four); a name that cannot be sent is
+  an error, never "announcing". It forces `.local` onto a host name, so a
+  **hostname** target is resolved to an IP by the announcer and published as
+  an **ip** target; resolved again
   every 60 s, re-published when the address changes; not resolvable: the
   entry shows the error and is tried again every 20 s. It reads the network
   interfaces only when a service is registered, so the backend compares the

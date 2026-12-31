@@ -92,12 +92,8 @@ func (m *Manager) Apply(list []config.Announcement) {
 }
 
 func (m *Manager) publish(e *entry) {
-	t, err := target.Classify(e.ann.Host)
+	svc, err := serviceFor(e.ann)
 	if err == nil {
-		if t.Kind == target.IP && ownAddress(t.IP) {
-			t = target.Target{Kind: target.Local}
-		}
-		svc := Service{Instance: e.ann.Name, Port: e.ann.Port, Target: t}
 		e.pub, err = m.backend.Publish(svc, func(s State) { m.report(e, s) })
 	}
 	if err != nil {
@@ -105,6 +101,26 @@ func (m *Manager) publish(e *entry) {
 		defer m.mu.Unlock()
 		e.status = Status{State: "error", Error: err.Error()}
 	}
+}
+
+// serviceFor checks a and says what to publish for it. The settings file can be
+// edited by hand, so nothing in it has been checked yet.
+func serviceFor(a config.Announcement) (Service, error) {
+	name, err := target.NormalizeName(a.Name)
+	if err != nil {
+		return Service{}, err
+	}
+	t, err := target.Classify(a.Host)
+	if err != nil {
+		return Service{}, err
+	}
+	if err := target.ValidatePort(a.Port); err != nil {
+		return Service{}, err
+	}
+	if t.Kind == target.IP && ownAddress(t.IP) {
+		t = target.Target{Kind: target.Local}
+	}
+	return Service{Instance: name, Port: a.Port, Target: t}, nil
 }
 
 // report takes a state from e's publication.

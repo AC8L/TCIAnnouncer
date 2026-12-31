@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/libp2p/zeroconf/v2"
+	"github.com/miekg/dns"
 
 	"github.com/AC8L/TCIAnnouncer/internal/target"
 )
@@ -42,7 +43,9 @@ const (
 var (
 	errNoNetwork = errors.New("No network yet. It will be announced when one appears.")
 	// errUnread leaves a registration as it is.
-	errUnread = errors.New("cannot read the network interfaces")
+	errUnread = errors.New("cannot read this computer's network interfaces: check its network settings (will try again)")
+	// errName: the name cannot be put in a DNS message.
+	errName = errors.New("this name cannot be announced: choose another name")
 )
 
 type shutdowner interface{ Shutdown() }
@@ -344,7 +347,7 @@ func (p *builtinPub) plan(sig string) (*plan, error) {
 func (b *builtin) interfaces() ([]ifaceAddr, error) {
 	list, err := b.d.interfaces()
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errUnread, err)
+		return nil, errUnread
 	}
 	slices.SortFunc(list, func(x, y ifaceAddr) int {
 		return cmp.Or(cmp.Compare(x.iface.Index, y.iface.Index), x.addr.Compare(y.addr))
@@ -406,7 +409,11 @@ func (p *builtinPub) open(w plan) (ok bool) {
 	label := strings.TrimSuffix(w.host, ".local")
 	server, err := p.b.d.register(p.svc.Instance, p.svc.Port, label, w.addrs, w.ifaces)
 	if err != nil {
-		p.report(State{Err: fmt.Errorf("cannot announce on this network, check that this computer is connected: %w", err)})
+		// The library's own text means nothing to the user.
+		if !errors.Is(err, errName) {
+			err = errors.New("cannot announce on this network: check that this computer is connected (will try again)")
+		}
+		p.report(State{Err: err})
 		return false
 	}
 	p.reg = &registration{w, server}
@@ -467,7 +474,7 @@ func (p *builtinPub) resolve() (netip.Addr, error) {
 	name := p.svc.Target.Host
 	found, err := p.b.d.resolve(p.ctx, name)
 	if err != nil {
-		return netip.Addr{}, fmt.Errorf("cannot find the address of %s, check the name or enter an IP address (will try again): %w", name, err)
+		return netip.Addr{}, fmt.Errorf("cannot find the address of %s: check the name, or enter an IP address (will try again)", name)
 	}
 	var v6, loopback netip.Addr
 	for _, ip := range found {
@@ -549,21 +556,73 @@ func (b *builtin) Close() error {
 }
 
 func zeroconfRegister(instance string, port int, hostLabel string, ips []netip.Addr, ifaces []net.Interface) (shutdowner, error) {
+	name, err := escapeInstance(instance)
+	if err != nil {
+		return nil, err
+	}
 	var at []string
 	for _, ip := range ips {
 		at = append(at, ip.String())
 	}
-	s, err := zeroconf.RegisterProxy(instance, ServiceType, "local.", port, hostLabel, at, nil, ifaces, zeroconf.TTL(recordTTL))
+	s, err := zeroconf.RegisterProxy(name, ServiceType, "local.", port, hostLabel, at, nil, ifaces, zeroconf.TTL(recordTTL))
 	if err != nil {
 		return nil, err // not a nil *zeroconf.Server inside a shutdowner
 	}
 	return s, nil
 }
 
+// escapeInstance returns instance as the library must be given it. The library
+// joins it to the service type and treats the result as a DNS name in text
+// form, where a dot ends a label. It also compares that text with the name in a
+// question it has read, so the escapes must be exactly those the dns package
+// writes: hence the way through the wire form and back.
+func escapeInstance(instance string) (string, error) {
+	const suffix = "." + ServiceType + ".local."
+	// The library trims dots from the end, which would leave a lone backslash.
+	if strings.HasSuffix(instance, ".") {
+		return "", errName
+	}
+	var b strings.Builder
+	for i := range len(instance) {
+		switch c := instance[i]; {
+		case c == '.' || c == '\\':
+			b.WriteByte('\\')
+			b.WriteByte(c)
+		case c < 0x21 || c > 0x7E:
+			fmt.Fprintf(&b, `\%03d`, c)
+		default:
+			b.WriteByte(c)
+		}
+	}
+	wire := make([]byte, 255) // the longest name there is
+	n, err := dns.PackDomainName(b.String()+suffix, wire, 0, nil, false)
+	if err != nil {
+		return "", errName
+	}
+	name, _, err := dns.UnpackDomainName(wire[:n], 0)
+	if err != nil {
+		return "", errName
+	}
+	return strings.TrimSuffix(name, suffix), nil
+}
+
 func lookupHost(ctx context.Context, host string) ([]netip.Addr, error) {
 	ctx, cancel := context.WithTimeout(ctx, resolveTimeout)
 	defer cancel()
-	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	// Not LookupNetIP: it drops the zone.
+	list, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	return addrsOf(list), err
+}
+
+// addrsOf converts a resolver's answer. An IPv6 address keeps its zone.
+func addrsOf(list []net.IPAddr) []netip.Addr {
+	var addrs []netip.Addr
+	for _, a := range list {
+		if ip, ok := netip.AddrFromSlice(a.IP); ok {
+			addrs = append(addrs, ip.Unmap().WithZone(a.Zone))
+		}
+	}
+	return addrs
 }
 
 func interfaceSignature() string {

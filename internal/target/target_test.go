@@ -110,12 +110,12 @@ func TestNormalizeName(t *testing.T) {
 	if got, err := NormalizeName("  FLEX  "); err != nil || got != "FLEX" {
 		t.Errorf(`NormalizeName("  FLEX  ") = %q, %v`, got, err)
 	}
-	for _, in := range []string{"", "   ", strings.Repeat("a", 64), "a\x00b", "a\nb", "a\xffb"} {
+	for _, in := range []string{"", "   ", strings.Repeat("a", 64), "a\x00b", "a\nb", "a\xffb", "FLEX.", "FLEX. ", "."} {
 		if _, err := NormalizeName(in); err == nil {
 			t.Errorf("NormalizeName(%q) succeeded, want error", in)
 		}
 	}
-	for _, in := range []string{strings.Repeat("a", 63), "Rádio ü"} {
+	for _, in := range []string{strings.Repeat("a", 63), "Rádio ü", "TCI at 192.168.1.50", ".a..b"} {
 		if got, err := NormalizeName(in); err != nil || got != in {
 			t.Errorf("NormalizeName(%q) = %q, %v", in, got, err)
 		}
@@ -147,6 +147,9 @@ func TestSuggestName(t *testing.T) {
 		{"FLEX-6700", Target{Kind: Local}, "", "FLEX-6700"},
 		{"", ipTarget("192.168.1.50"), "Mac", "TCI at 192.168.1.50"},
 		{"FLEX-6700", Target{Kind: Hostname, Host: "johns-ipad.local"}, "Mac", "FLEX-6700 at johns-ipad"},
+		{"Radio Inc.", Target{Kind: Local}, "", "Radio Inc"},
+		{" . ", Target{Kind: Local}, "Mac", "TCI on Mac"},
+		{strings.Repeat("a", 55), ipTarget("192.168.1.50"), "", strings.Repeat("a", 55) + " at 192"},
 		{"FLEX\x006700\n", Target{Kind: Local}, "Mac.local", "FLEX6700 on Mac"},
 	} {
 		if got := SuggestName(tt.device, tt.target, tt.machine); got != tt.want {

@@ -170,6 +170,9 @@ func NormalizeName(name string) (string, error) {
 		return "", fmt.Errorf("the name is too long: shorten it to %d characters or fewer (accented letters count more than once)", maxNameBytes)
 	case strings.IndexFunc(name, unicode.IsControl) >= 0:
 		return "", errors.New("the name cannot contain line breaks, tabs or other invisible characters")
+	case strings.HasSuffix(name, "."):
+		// The library of the built-in responder cannot announce it.
+		return "", errors.New("the name cannot end with a dot")
 	}
 	return name, nil
 }
@@ -184,6 +187,7 @@ func SuggestName(device string, t Target, machine string) string {
 		}
 		return r
 	}, strings.ToValidUTF8(device, "")))
+	device = strings.TrimRight(device, ". ")
 	if device == "" {
 		device = "TCI"
 	}
@@ -199,7 +203,7 @@ func SuggestName(device string, t Target, machine string) string {
 	case Hostname:
 		name += " at " + ShortHostname(t.Host)
 	}
-	return truncate(name, maxNameBytes)
+	return strings.TrimRight(truncate(name, maxNameBytes), ". ") // a name cannot end with a dot
 }
 
 // truncate cuts s to at most max bytes without splitting a character.

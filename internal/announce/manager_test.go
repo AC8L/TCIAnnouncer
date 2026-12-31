@@ -189,6 +189,35 @@ func TestBadHostIsStatusNotPanic(t *testing.T) {
 	}
 }
 
+// A settings file edited by hand can hold anything.
+func TestBadPortOrNameIsStatus(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		port int
+		want string
+	}{
+		{"A", 70000, "the port must be a number from 1 to 65535"},
+		{"A", 0, "the port must be a number from 1 to 65535"},
+		{" ", 40001, "enter a name"},
+		{"A.", 40001, "the name cannot end with a dot"},
+	} {
+		m, b := newTestManager(t)
+		m.Apply([]config.Announcement{ann("1", tt.name, "localhost", tt.port)})
+		wantStatus(t, m, "1", Status{State: "error", Error: tt.want})
+		if b.tries != 0 {
+			t.Errorf("%q port %d: Publish called %d times, want 0", tt.name, tt.port, b.tries)
+		}
+	}
+}
+
+func TestNameIsPublishedTrimmed(t *testing.T) {
+	m, b := newTestManager(t)
+	m.Apply([]config.Announcement{ann("1", " A ", "localhost", 40001)})
+	if len(b.pubs) != 1 || b.pubs[0].svc.Instance != "A" {
+		t.Errorf("published %+v, want A once", b.pubs)
+	}
+}
+
 func TestLateStateAfterCloseIsIgnored(t *testing.T) {
 	m, b := newTestManager(t)
 	m.Apply([]config.Announcement{ann("1", "A", "localhost", 40001)})
