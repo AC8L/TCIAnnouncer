@@ -1,4 +1,5 @@
 import XCTest
+import dnssd
 @testable import AnnouncerCore
 
 /// Runs against the system's real Bonjour, so only when TCIA_MDNS_TEST=1.
@@ -167,6 +168,111 @@ final class DNSSDPublisherTests: XCTestCase {
         XCTAssertEqual(address, "192.0.2.10")
     }
 
+    /// Only the address record is lost, the service itself stays registered.
+    func testLostSharedConnectionIsReportedAndRecovers() async throws {
+        let publisher = quickPublisher()
+        let publication = publish(randomName(), 40001, try classifyHost("192.0.2.10"), by: publisher)
+        _ = try await publication.announced()
+
+        publication.states = []
+        publisher.breakSharedConnection()
+        try await publication.failedThenAnnounced()
+        let address = await DNSSDTestBrowser.address(of: "tci-192-0-2-10.local")
+        XCTAssertEqual(address, "192.0.2.10")
+    }
+
+    func testConnectionLostWhileIdleIsReplaced() async throws {
+        let publisher = DNSSDPublisher()
+        let first = publish(randomName(), 40001, try classifyHost("192.0.2.10"), by: publisher)
+        _ = try await first.announced()
+        first.cancel()
+        publisher.breakSharedConnection()
+        try await Task.sleep(nanoseconds: 500_000_000)
+
+        let second = publish(randomName(), 40001, try classifyHost("192.0.2.10"), by: publisher)
+        _ = try await second.announced()
+        XCTAssertFalse(second.hasFailed)
+    }
+
+    /// The new record finds the connection dead before the daemon library has said so.
+    func testRecordOnDeadConnectionGetsANewOne() async throws {
+        let publisher = quickPublisher()
+        let first = publish(randomName(), 40001, try classifyHost("192.0.2.10"), by: publisher)
+        _ = try await first.announced()
+
+        first.states = []
+        publisher.breakSharedConnection()
+        let second = publish(randomName(), 40002, try classifyHost("192.0.2.11"), by: publisher)
+        _ = try await second.announced()
+        XCTAssertFalse(second.hasFailed)
+        try await first.failedThenAnnounced()
+        for host in ["192.0.2.10", "192.0.2.11"] {
+            let address = await DNSSDTestBrowser.address(of: "tci-\(host.replacingOccurrences(of: ".", with: "-")).local")
+            XCTAssertEqual(address, host)
+        }
+    }
+
+    func testLostServiceComesBackByItself() async throws {
+        let publisher = quickPublisher()
+        let name = randomName()
+        let publication = publish(name, 40001, .local, by: publisher)
+        let healthy = publish(randomName(), 40002, .local, by: publisher)
+        _ = try await publication.announced()
+        _ = try await healthy.announced()
+
+        publication.states = []
+        healthy.states = []
+        publication.breakService()
+        try await publication.failedThenAnnounced()
+        let (announced, _) = try await publication.announced()
+        XCTAssertEqual(announced, name)
+        let listed = await DNSSDTestBrowser.browse(for: 2)
+        XCTAssertTrue(listed.contains(name))
+        XCTAssertEqual(healthy.states, [], "the others are left alone")
+        XCTAssertEqual(publication.states.count, 3, "no more retries once it is back: \(publication.states)")
+    }
+
+    func testOtherFailuresAreNotRetriedAndALaterSuccessClearsThem() async throws {
+        let publisher = quickPublisher()
+        let name = randomName()
+        let publication = publish(name, 40001, .local, by: publisher)
+        _ = try await publication.announced()
+
+        publication.states = []
+        publication.simulateAnswer(error: DNSServiceErrorType(kDNSServiceErr_NameConflict), name: "")
+        try await Task.sleep(nanoseconds: 1_200_000_000)
+        XCTAssertEqual(publication.states.count, 1)
+        XCTAssertTrue(publication.hasFailed)
+
+        publication.states = []
+        publication.simulateAnswer(error: DNSServiceErrorType(kDNSServiceErr_NoError), name: name)
+        let (announced, _) = try await publication.announced()
+        XCTAssertEqual(announced, name)
+    }
+
+    func testLocalHostTargetIsTheOneBonjourUses() async throws {
+        let publisher = DNSSDPublisher()
+        publisher.fallbackHostName = { "Wrong.example." }
+        let name = randomName()
+        let (_, hostTarget) = try await publish(name, 40001, .local, by: publisher).announced()
+        let resolved = await DNSSDTestBrowser.resolve(instance: name)
+        XCTAssertEqual(hostTarget + ".", resolved?.hostTarget.lowercased())
+    }
+
+    func testLocalHostTargetFallsBackWhenNothingAnswers() async throws {
+        let publisher = DNSSDPublisher()
+        publisher.fallbackHostName = { "Fallback.example." }
+        publisher.resolveTimeout = 0
+        let (_, hostTarget) = try await publish(randomName(), 40001, .local, by: publisher).announced()
+        XCTAssertEqual(hostTarget, "fallback.example")
+    }
+
+    private func quickPublisher() -> DNSSDPublisher {
+        let publisher = DNSSDPublisher()
+        publisher.retryInterval = 0.3
+        return publisher
+    }
+
     private func randomName() -> String {
         "tcia-test-" + String(format: "%08x", UInt32.random(in: .min ... .max))
     }
@@ -197,6 +303,27 @@ private final class Publication {
     func cancel() {
         token.map(publisher.cancel)
         token = nil
+    }
+
+    var hasFailed: Bool {
+        states.contains { if case .failed = $0 { return true } else { return false } }
+    }
+
+    func breakService() {
+        token.map(publisher.breakService)
+    }
+
+    func simulateAnswer(error: DNSServiceErrorType, name: String) {
+        token.map { publisher.simulateAnswer($0, error: error, name: name) }
+    }
+
+    /// Waits up to 8 s for a failure and then `.announced` among `states`.
+    func failedThenAnnounced() async throws {
+        for _ in 0..<160 {
+            if hasFailed, case .announced = states.last { return }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        throw PublishFailed(message: "no failure followed by an announcement within 8 s: \(states)")
     }
 
     /// Waits up to 8 s for `.announced`.
