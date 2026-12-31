@@ -1,4 +1,40 @@
-# TCI Announcer
+<p align="center">
+  <img src="docs/logo.svg" alt="TCI Announcer" width="96">
+</p>
+
+<h1 align="center">TCI Announcer</h1>
+
+<p align="center">
+  <b>Announces a TCI server by Bonjour,<br>
+  so that programs which find TCI servers only by Bonjour, such as RadioMail 2, can list it.</b>
+</p>
+
+<p align="center">
+  <a href="https://github.com/AC8L/TCIAnnouncer/actions/workflows/ci.yml"><img src="https://github.com/AC8L/TCIAnnouncer/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
+  <img src="https://img.shields.io/badge/runs%20on-macOS%20%C2%B7%20iOS%20%C2%B7%20Windows%20%C2%B7%20Linux%20%C2%B7%20Raspberry%20Pi-555" alt="Runs on macOS, iOS, Windows, Linux and Raspberry Pi">
+  <img src="https://img.shields.io/badge/Bonjour-__tci.__tcp-0f4a78" alt="Bonjour service type _tci._tcp">
+</p>
+
+<table align="center">
+  <tr>
+    <th>Settings page (Windows, Linux, Pi)</th>
+    <th>Mac app</th>
+    <th>iPhone and iPad</th>
+  </tr>
+  <tr valign="top">
+    <td align="center"><a href="docs/screenshots/settings-page.png"><img src="docs/screenshots/settings-page.png" width="320" alt="The settings page of tci-announcer, headed TCI Announcer, announcing from a computer named Mac with the built-in mDNS responder. Under Announcements: Flex in the shack, 192.168.1.50:50001, switched on and announcing as tci-192-168-1-50.local:50001, and SunSDR on the Pi, shack-pi.local:40001, switched off; each has Edit and Delete. Under Add a TCI server, the line Found FLEX-6700 on this computer (TCI on port 40001), and the form filled in for it: the name FLEX-6700 on Mac, the host localhost and the port 40001, with the buttons Test and Announce"></a></td>
+    <td align="center"><a href="docs/screenshots/mac-app.png"><img src="docs/screenshots/mac-app.png" width="260" alt="The Mac app's window, titled TCI Announcer, with a plus button in its title bar and the same two announcements: Flex in the shack, 192.168.1.50:50001, announcing as tci-192-168-1-50.local:50001, and SunSDR on the Pi, shack-pi.local:40001, off; each has an Edit button and a switch"></a></td>
+    <td align="center"><a href="docs/screenshots/iphone-app.png"><img src="docs/screenshots/iphone-app.png" width="150" alt="The app on an iPhone, headed TCI Announcer, with a plus button and the same two announcements, each with a switch. Below them the switch Keep announcing in background, switched on, and the note that iOS stops announcing shortly after you leave the app, and that with the switch on the app stays awake by playing silence, which uses some battery"></a></td>
+  </tr>
+</table>
+
+<p align="center">
+  <sub>All three show the same test entries. On the settings page, SmartSDR for Mac was found on the same computer and the form was filled in for it.<br>
+  The Mac window was not the active one, so its switches are grey. The iPhone picture is from the Simulator.</sub>
+</p>
+
+---
 
 Some TCI servers, such as SmartSDR for Mac and SmartSDR for iOS, do not announce themselves by Bonjour. Some TCI programs, such as RadioMail 2, find servers only by Bonjour. TCI Announcer announces the server for them.
 

@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="512" height="512" role="img" aria-label="TCI Announcer">
+  <!-- The app's icon as a drawing: a radio mast and the waves it sends out.
+       Same shapes and colours as the PNGs in
+       apple/TCIAnnouncer/Assets.xcassets/AppIcon.appiconset. -->
+  <defs>
+    <clipPath id="shape"><rect width="1024" height="1024" rx="224"/></clipPath>
+  </defs>
+  <g clip-path="url(#shape)">
+    <rect width="1024" height="1024" fill="#0f4a78"/>
+    <g fill="none" stroke="#ffc247" stroke-width="48" stroke-linecap="round">
+      <path d="M380.4 289.2 A180 180 0 0 0 380.4 534.8"/>
+      <path d="M643.6 289.2 A180 180 0 0 1 643.6 534.8"/>
+      <path d="M292.6 207.4 A300 300 0 0 0 292.6 616.6"/>
+      <path d="M731.4 207.4 A300 300 0 0 1 731.4 616.6"/>
+    </g>
+    <g fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M372 814 L512 412 L652 814" stroke-width="49"/>
+      <path d="M449 593.5 H575 M404 723.5 H620" stroke-width="34" stroke-linecap="butt"/>
+    </g>
+    <circle cx="512" cy="412" r="62" fill="#fff"/>
+  </g>
+</svg>
