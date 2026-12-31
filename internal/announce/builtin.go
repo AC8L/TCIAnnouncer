@@ -3,11 +3,12 @@
 // puts ".local" on the end of any host name, so this backend watches the
 // interfaces and resolves host names itself.
 //
-// Each registration is a proxy host record tci-<ip>.local, never this
-// computer's own host name, which belongs to the system's responder (section 3,
-// "Interfaces"). A remote server is registered on the interface the system
-// reaches it through; a server on this computer once on each interface, with
-// that interface's address.
+// No registration uses this computer's own host name, which belongs to the
+// system's responder (section 3, "Interfaces"). A remote server is a proxy host
+// record tci-<ip>.local on the interface the system reaches it through. A
+// server on this computer is one registration on all interfaces under
+// tci-<machine>.local with no address: the library then answers with the
+// addresses of the interface a question came in on.
 
 package announce
 
@@ -17,6 +18,8 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -35,40 +38,48 @@ const (
 	recordTTL      = 120 // seconds
 )
 
-// defaultRouteProbe is an address reserved for documentation: the way to it is
-// the default route's.
-const defaultRouteProbe = "192.0.2.1"
-
 var errNoNetwork = errors.New("No network yet. It will be announced when one appears.")
 
 type shutdowner interface{ Shutdown() }
 
 // builtinDeps is what the backend needs from the outside world.
 type builtinDeps struct {
-	// register publishes a proxy host record and its service on ifaces; on all
-	// interfaces when there are none.
-	register   func(instance string, port int, hostLabel string, ip netip.Addr, ifaces []net.Interface) (shutdowner, error)
+	// register publishes a service and its host record on ifaces; on all
+	// interfaces when there are none. With no ips the host's addresses are
+	// those of the interface a question came in on.
+	register   func(instance string, port int, hostLabel string, ips []netip.Addr, ifaces []net.Interface) (shutdowner, error)
 	route      func(ip net.IP) (iface *net.Interface, own bool, err error) // routeFor
 	interfaces func() ([]ifaceAddr, error)                                 // localInterfaces
 	resolve    func(ctx context.Context, host string) ([]netip.Addr, error)
 	ifaceSig   func() string // changes when the interface addresses change
+	hostname   func() string // os.Hostname
+	// fixedAddrs: the library does not learn which interface a question came in
+	// on, so a local service must carry its addresses.
+	fixedAddrs bool
 	interval   time.Duration // between ticks; 0: tickEvery
 }
 
 // record is what one registration publishes, and where. A registration stays
 // as long as its record is wanted.
 type record struct {
-	host  string     // the SRV target, "tci-<ip>.local"
-	ip    netip.Addr // the address in the proxy record
-	iface int        // the index of its only interface; 0: all interfaces
-	name  string     // that interface's name
-	sig   string     // the addresses there; a change needs a new announcement
+	host  string // the SRV target
+	ips   string // the addresses in the host record; "": the arrival interface's
+	iface int    // the index of its only interface; 0: all interfaces
+	name  string // that interface's name
+	sig   string // the addresses there; a change needs a new announcement
 }
 
 // plan is a record to publish.
 type plan struct {
 	record
+	addrs  []netip.Addr    // ips
 	ifaces []net.Interface // empty: all
+}
+
+// registration is a plan that was carried out.
+type registration struct {
+	plan
+	server shutdowner
 }
 
 // goodbye is a withdrawn address record: clients on that interface (0: on all)
@@ -80,21 +91,37 @@ type goodbye struct {
 
 // drops says whether g withdrew the address that r announced.
 func (g goodbye) drops(r record) bool {
-	return g.host == r.host && (g.iface == 0 || r.iface == 0 || g.iface == r.iface)
+	return r.ips != "" && g.host == r.host && (g.iface == 0 || r.iface == 0 || g.iface == r.iface)
 }
 
-// registration is a plan that was carried out.
-type registration struct {
-	plan
-	server shutdowner
-}
-
-func newPlan(ip netip.Addr, iface *net.Interface, sig string) plan {
-	p := plan{record: record{host: target.ProxyLabel(ip) + ".local", ip: ip, sig: sig}}
+func newPlan(label, sig string, addrs []netip.Addr, iface *net.Interface) *plan {
+	ips := make([]string, len(addrs))
+	for i, a := range addrs {
+		ips[i] = a.String()
+	}
+	p := &plan{record: record{host: label + ".local", ips: strings.Join(ips, " "), sig: sig}, addrs: addrs}
 	if iface != nil {
 		p.iface, p.name, p.ifaces = iface.Index, iface.Name, []net.Interface{*iface}
 	}
 	return p
+}
+
+// machineLabel is the program's own host name for a computer named name:
+// "tci-" and the first part of the name, made into a DNS label.
+func machineLabel(name string) string {
+	const max = 63 - len("tci-")
+	m := strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' {
+			return r
+		}
+		return '-'
+	}, strings.ToLower(target.ShortHostname(name)))
+	m = strings.TrimLeft(m, "-")
+	m = strings.TrimRight(m[:min(len(m), max)], "-")
+	if m == "" {
+		m = "host"
+	}
+	return "tci-" + m
 }
 
 type builtin struct {
@@ -120,11 +147,10 @@ type builtinPub struct {
 	started bool
 	busy    bool // an attempt is under way
 	closed  bool
-	regs    []registration
-	primary string // the SRV target to report, of those in regs
-	waiting bool   // there was no network to announce on
-	sig     string // the interfaces at the last attempt
-	ticks   int    // ticks since the last attempt
+	reg     *registration // nil: not registered
+	waiting bool          // there was no network to announce on
+	sig     string        // the interfaces at the last attempt
+	ticks   int           // ticks since the last attempt
 }
 
 // NewBuiltin returns the built-in mDNS responder.
@@ -135,6 +161,8 @@ func NewBuiltin() Backend {
 		interfaces: localInterfaces,
 		resolve:    lookupHost,
 		ifaceSig:   interfaceSignature,
+		hostname:   machineName,
+		fixedAddrs: runtime.GOOS == "windows", // golang.org/x/net: no control messages
 	})
 }
 
@@ -233,7 +261,7 @@ func (p *builtinPub) due(sig string) bool {
 	switch {
 	case p.waiting:
 		timer = 1
-	case len(p.regs) == 0 && p.svc.Target.Kind == target.Hostname:
+	case p.reg == nil && p.svc.Target.Kind == target.Hostname:
 		timer = retryTicks
 	}
 	if sig == p.sig && p.ticks < timer {
@@ -248,33 +276,33 @@ func (p *builtinPub) begin(sig string) {
 	p.busy, p.sig, p.ticks = true, sig, 0
 }
 
-// attempt brings the registrations up to date after begin: it finds what should
-// be published where, and registers the difference. p.mu is not held: a lookup
-// takes seconds.
+// attempt brings the registration up to date after begin: it finds what should
+// be published where, and registers it if that differs. p.mu is not held: a
+// lookup takes seconds.
 func (p *builtinPub) attempt(sig string) {
-	plans, primary, err := p.plans(sig)
-	p.b.resend(p.apply(plans, primary, err))
+	want, err := p.plan(sig)
+	p.b.resend(p.apply(want, err))
 }
 
-// plans says what this publication should have registered now, and which of
-// those SRV targets to report.
-func (p *builtinPub) plans(sig string) (plans []plan, primary string, err error) {
+// plan says what this publication should have registered now.
+func (p *builtinPub) plan(sig string) (*plan, error) {
 	ip := p.svc.Target.IP
 	switch p.svc.Target.Kind {
 	case target.Local:
-		return p.b.localPlans()
+		return p.b.localPlan()
 	case target.Hostname:
+		var err error
 		if ip, err = p.resolve(); err != nil {
-			return nil, "", err
+			return nil, err
 		}
 	}
+	label, addrs := target.ProxyLabel(ip), []netip.Addr{ip}
 	iface, own, err := p.b.d.route(ip.AsSlice())
 	switch {
 	case own:
-		return p.b.localPlans()
+		return p.b.localPlan()
 	case err != nil || iface == nil:
-		one := newPlan(ip, nil, sig)
-		return []plan{one}, one.host, nil
+		return newPlan(label, sig, addrs, nil), nil
 	}
 	var at string
 	list, _ := p.b.d.interfaces()
@@ -283,34 +311,34 @@ func (p *builtinPub) plans(sig string) (plans []plan, primary string, err error)
 			at = i.addr.String()
 		}
 	}
-	one := newPlan(ip, iface, at)
-	return []plan{one}, one.host, nil
+	return newPlan(label, at, addrs, iface), nil
 }
 
-// localPlans is one registration for each interface, with its own address.
-func (b *builtin) localPlans() (plans []plan, primary string, err error) {
+// localPlan is one registration on all interfaces under the program's own name.
+// It changes when the usable interfaces or their addresses do.
+func (b *builtin) localPlan() (*plan, error) {
 	list, err := b.d.interfaces()
 	if err != nil {
-		return nil, "", fmt.Errorf("cannot read the network interfaces: %w", err)
+		return nil, fmt.Errorf("cannot read the network interfaces: %w", err)
 	}
 	if len(list) == 0 {
-		return nil, "", errNoNetwork
+		return nil, errNoNetwork
 	}
-	def, _, _ := b.d.route(net.ParseIP(defaultRouteProbe))
+	var at []string
+	var addrs []netip.Addr
 	for _, i := range list {
-		one := newPlan(i.addr, &i.iface, i.addr.String())
-		if primary == "" || def != nil && def.Index == i.iface.Index {
-			primary = one.host
+		at = append(at, fmt.Sprintf("%d %s %s", i.iface.Index, i.iface.Name, i.addr))
+		if b.d.fixedAddrs {
+			addrs = append(addrs, i.addr)
 		}
-		plans = append(plans, one)
 	}
-	return plans, primary, nil
+	return newPlan(machineLabel(b.d.hostname()), strings.Join(at, ", "), addrs, nil), nil
 }
 
-// apply ends an attempt: it withdraws the registrations no longer wanted and
-// adds the missing ones. It returns the address records it has withdrawn and
-// not announced there again.
-func (p *builtinPub) apply(plans []plan, primary string, err error) (gone []goodbye) {
+// apply ends an attempt: unless what is wanted is registered already, it
+// withdraws what is and registers want. It returns the address records it has
+// withdrawn and not announced there again.
+func (p *builtinPub) apply(want *plan, err error) (gone []goodbye) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.busy = false
@@ -318,71 +346,33 @@ func (p *builtinPub) apply(plans []plan, primary string, err error) (gone []good
 		return nil
 	}
 	p.waiting = errors.Is(err, errNoNetwork)
-
-	var kept, stale []registration
-	for _, r := range p.regs {
-		if slices.ContainsFunc(plans, func(w plan) bool { return w.record == r.record }) {
-			kept = append(kept, r)
-		} else {
-			stale = append(stale, r)
-		}
-	}
-	for _, r := range stale {
-		r.server.Shutdown()
-	}
-	before := p.primary
-	p.regs, p.primary = kept, primary
-
-	var opened []record
-	var failed error
-	for _, w := range plans {
-		if slices.ContainsFunc(kept, func(r registration) bool { return r.record == w.record }) {
-			continue
-		}
-		if e := p.open(w); e != nil {
-			failed = e
-		} else {
-			opened = append(opened, w.record)
-		}
-	}
-	for _, r := range stale {
-		again := func(o record) bool { return o.host == r.host && (o.iface == r.iface || o.iface == 0) }
-		if !slices.ContainsFunc(opened, again) {
-			gone = append(gone, goodbye{r.host, r.iface})
-		}
-	}
-
-	switch {
-	case err != nil:
+	if err != nil {
+		gone = p.withdraw()
 		p.report(State{Err: err})
-	case len(stale) > 0 || len(opened) > 0 || failed != nil || primary != before:
-		p.reportRegs(failed)
+		return gone
+	}
+	if p.reg != nil && p.reg.record == want.record {
+		return nil
+	}
+	gone = p.withdraw()
+	if p.open(*want) && len(gone) > 0 && gone[0].host == want.host &&
+		(want.iface == 0 || want.iface == gone[0].iface) {
+		return nil // the new registration announces the address again
 	}
 	return gone
 }
 
-// open carries w out. p.mu is held.
-func (p *builtinPub) open(w plan) error {
-	server, err := p.b.d.register(p.svc.Instance, p.svc.Port, target.ProxyLabel(w.ip), w.ip, w.ifaces)
+// open carries w out and reports how that went. p.mu is held.
+func (p *builtinPub) open(w plan) (ok bool) {
+	label := strings.TrimSuffix(w.host, ".local")
+	server, err := p.b.d.register(p.svc.Instance, p.svc.Port, label, w.addrs, w.ifaces)
 	if err != nil {
-		return fmt.Errorf("cannot announce on this network, check that this computer is connected: %w", err)
+		p.report(State{Err: fmt.Errorf("cannot announce on this network, check that this computer is connected: %w", err)})
+		return false
 	}
-	p.regs = append(p.regs, registration{w, server})
-	return nil
-}
-
-// reportRegs reports what is registered; with nothing registered, why: failed.
-// p.mu is held.
-func (p *builtinPub) reportRegs(failed error) {
-	if len(p.regs) == 0 {
-		p.report(State{Err: failed})
-		return
-	}
-	host := p.regs[0].host
-	if slices.ContainsFunc(p.regs, func(r registration) bool { return r.host == p.primary }) {
-		host = p.primary
-	}
-	p.report(State{Announced: true, Instance: p.svc.Instance, HostTarget: host})
+	p.reg = &registration{w, server}
+	p.report(State{Announced: true, Instance: p.svc.Instance, HostTarget: w.host})
+	return true
 }
 
 // resend registers again every registration that lost its address to one of
@@ -397,47 +387,37 @@ func (b *builtin) resend(gone []goodbye) {
 	}
 }
 
-// reopen withdraws and registers again what q has that g dropped. It returns
-// the goodbyes of the registrations that were lost doing so.
+// reopen withdraws and registers again what q has if g dropped its address. It
+// returns the goodbye of a registration that was lost doing so.
 func (q *builtinPub) reopen(g goodbye) (lost []goodbye) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.closed {
+	if q.closed || q.reg == nil || !g.drops(q.reg.record) {
 		return nil
 	}
-	var again []plan
-	q.regs = slices.DeleteFunc(q.regs, func(r registration) bool {
-		if !g.drops(r.record) {
-			return false
-		}
-		// q's own PTR and SRV vanish from clients for about a second. That is
-		// known: the library can only send an address with a new
-		// registration, and registering before the old goodbye would let that
-		// goodbye withdraw the service and address again.
-		r.server.Shutdown()
-		again = append(again, r.plan)
-		return true
-	})
-	var failed error
-	for _, w := range again {
-		if err := q.open(w); err != nil {
-			failed, lost = err, append(lost, goodbye{w.host, w.iface})
-		}
+	// q's own PTR and SRV vanish from clients for about a second. That is
+	// known: the library can only send an address with a new registration, and
+	// registering before the old goodbye would let that goodbye withdraw the
+	// service and address again.
+	w := q.reg.plan
+	gone := q.withdraw()
+	if !q.open(w) {
+		return gone
 	}
-	if len(again) > 0 {
-		q.reportRegs(failed)
-	}
-	return lost
+	return nil
 }
 
-// withdraw shuts every registration down and returns their goodbyes. p.mu is
-// held.
+// withdraw shuts the registration down, if there is one, and returns the
+// goodbye for its address. p.mu is held.
 func (p *builtinPub) withdraw() (gone []goodbye) {
-	for _, r := range p.regs {
-		r.server.Shutdown()
-		gone = append(gone, goodbye{r.host, r.iface})
+	if p.reg == nil {
+		return nil
 	}
-	p.regs = nil
+	p.reg.server.Shutdown()
+	if p.reg.ips != "" { // else the library's goodbye carries no address
+		gone = []goodbye{{p.reg.host, p.reg.iface}}
+	}
+	p.reg = nil
 	return gone
 }
 
@@ -525,8 +505,12 @@ func (b *builtin) Close() error {
 	return nil
 }
 
-func zeroconfRegister(instance string, port int, hostLabel string, ip netip.Addr, ifaces []net.Interface) (shutdowner, error) {
-	s, err := zeroconf.RegisterProxy(instance, ServiceType, "local.", port, hostLabel, []string{ip.String()}, nil, ifaces, zeroconf.TTL(recordTTL))
+func zeroconfRegister(instance string, port int, hostLabel string, ips []netip.Addr, ifaces []net.Interface) (shutdowner, error) {
+	var at []string
+	for _, ip := range ips {
+		at = append(at, ip.String())
+	}
+	s, err := zeroconf.RegisterProxy(instance, ServiceType, "local.", port, hostLabel, at, nil, ifaces, zeroconf.TTL(recordTTL))
 	if err != nil {
 		return nil, err // not a nil *zeroconf.Server inside a shutdowner
 	}
@@ -547,4 +531,9 @@ func interfaceSignature() string {
 	}
 	slices.Sort(list)
 	return strings.Join(list, " ")
+}
+
+func machineName() string {
+	name, _ := os.Hostname()
+	return name
 }

@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -79,8 +81,8 @@ func TestBuiltinMDNSProxy(t *testing.T) {
 	}
 }
 
-// A local service is published under an address of this computer, never under
-// its host name.
+// A local service is published under the program's own host name, with the
+// addresses of the interface the question came in on.
 func TestBuiltinMDNSLocal(t *testing.T) {
 	needMDNS(t)
 	list, err := localInterfaces()
@@ -98,18 +100,17 @@ func TestBuiltinMDNSLocal(t *testing.T) {
 	if _, err := b.Publish(Service{Instance: instance, Port: 40001}, func(s State) { states <- s }); err != nil {
 		t.Fatal(err)
 	}
-	if s := next(t, states); !s.Announced {
-		t.Fatalf("state = %+v, want announced", s)
-	}
+	host := machineLabel(machineName()) + ".local"
+	wantAnnounced(t, states, instance, host)
 
 	e := browse(t, instance)
-	for _, i := range list {
-		if e.HostName == target.ProxyLabel(i.addr)+".local." {
-			if len(e.AddrIPv4) != 1 || e.AddrIPv4[0].String() != i.addr.String() {
-				t.Errorf("found IPv4 %v on %s, want %s", e.AddrIPv4, e.HostName, i.addr)
-			}
-			return
-		}
+	if e.HostName != host+"." {
+		t.Errorf("host = %q, want %q", e.HostName, host+".")
 	}
-	t.Errorf("host = %q, want the proxy name of one of %v", e.HostName, list)
+	own := func(ip net.IP) bool {
+		return slices.ContainsFunc(list, func(i ifaceAddr) bool { return i.addr.String() == ip.String() })
+	}
+	if !slices.ContainsFunc(e.AddrIPv4, own) {
+		t.Errorf("found IPv4 %v, want one of %v", e.AddrIPv4, list)
+	}
 }

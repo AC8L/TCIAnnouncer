@@ -27,8 +27,8 @@ type fakeNet struct {
 
 	ifaces   []ifaceAddr    // this computer's usable interfaces
 	routed   *net.Interface // the way to any other address
-	def      *net.Interface // the way of the default route
 	routeErr error
+	fixed    bool // the library cannot tell where a question came from (Windows)
 
 	failRegisters int           // fail this many registrations
 	failLookups   int           // fail this many lookups
@@ -75,10 +75,17 @@ func on(iface net.Interface, addr string) ifaceAddr {
 
 // newFakeNet is a computer on one network: en0, 192.168.1.5.
 func newFakeNet() *fakeNet {
-	return &fakeNet{sig: "one", ifaces: []ifaceAddr{on(en0, "192.168.1.5")}, routed: &en0, def: &en0}
+	return &fakeNet{sig: "one", ifaces: []ifaceAddr{on(en0, "192.168.1.5")}, routed: &en0}
 }
 
-// reg is how a registration reads in the log. No iface: all interfaces.
+// self is how the registration of a local service reads in the log: under the
+// program's own host name, with no address, on all interfaces.
+func self(instance string, port int) string {
+	return fmt.Sprintf("register %s %d tci-mac - on all", instance, port)
+}
+
+// reg is how the registration of an address reads in the log. No iface: all
+// interfaces.
 func reg(instance string, port int, ip string, iface ...net.Interface) string {
 	on := "all"
 	if len(iface) > 0 {
@@ -100,9 +107,6 @@ func (f *fakeNet) route(ip net.IP) (*net.Interface, bool, error) {
 	for _, i := range f.ifaces {
 		own = own || i.addr.String() == ip.String()
 	}
-	if ip.String() == defaultRouteProbe {
-		return f.def, own, f.routeErr
-	}
 	return f.routed, own, f.routeErr
 }
 
@@ -122,7 +126,14 @@ func (f *fakeNet) server(what string) (shutdowner, error) {
 
 func (f *fakeNet) deps() builtinDeps {
 	return builtinDeps{
-		register: func(instance string, port int, label string, ip netip.Addr, ifaces []net.Interface) (shutdowner, error) {
+		register: func(instance string, port int, label string, ips []netip.Addr, ifaces []net.Interface) (shutdowner, error) {
+			var at []string
+			for _, ip := range ips {
+				at = append(at, ip.String())
+			}
+			if len(at) == 0 {
+				at = []string{"-"}
+			}
 			on := ""
 			for _, i := range ifaces {
 				on += i.Name
@@ -130,7 +141,7 @@ func (f *fakeNet) deps() builtinDeps {
 			if len(ifaces) == 0 {
 				on = "all"
 			}
-			return f.server(fmt.Sprintf("register %s %d %s %s on %s", instance, port, label, ip, on))
+			return f.server(fmt.Sprintf("register %s %d %s %s on %s", instance, port, label, strings.Join(at, ","), on))
 		},
 		route: f.route,
 		interfaces: func() ([]ifaceAddr, error) {
@@ -158,7 +169,9 @@ func (f *fakeNet) deps() builtinDeps {
 			defer f.mu.Unlock()
 			return f.sig
 		},
-		interval: f.interval,
+		hostname:   func() string { return "Mac.lan" },
+		fixedAddrs: f.fixed,
+		interval:   f.interval,
 	}
 }
 
@@ -233,15 +246,7 @@ func addrs(s ...string) []netip.Addr {
 	return list
 }
 
-const self = "tci-192-168-1-5.local" // the SRV target of a local service
-
-func TestLocalRegisters(t *testing.T) {
-	b, f := newTestBuiltin(t)
-	_, states := publish(t, b, "A", 40001, "localhost")
-	wantAnnounced(t, states, "A", self)
-	ticks(b, 12) // nothing changes: nothing is registered again
-	wantLog(t, f, reg("A", 40001, "192.168.1.5", en0))
-}
+const own = "tci-mac.local" // the SRV target of a local service
 
 func TestIPRegistersProxy(t *testing.T) {
 	b, f := newTestBuiltin(t)
@@ -274,27 +279,64 @@ func TestIPTargetFallsBackToAllInterfaces(t *testing.T) {
 	}
 }
 
-func TestLocalRegistersPerInterface(t *testing.T) {
-	b, f := newTestBuiltin(t)
-	f.ifaces = append(f.ifaces, on(en1, "10.0.0.5"))
-	_, states := publish(t, b, "A", 40001, "localhost")
-	wantAnnounced(t, states, "A", self)
-	wantLog(t, f, reg("A", 40001, "192.168.1.5", en0), reg("A", 40001, "10.0.0.5", en1))
+func TestMachineLabel(t *testing.T) {
+	long := strings.Repeat("a", 70)
+	for name, want := range map[string]string{
+		"Mac":                            "tci-mac",
+		"AC-Shack.local":                 "tci-ac-shack",
+		"my_pc":                          "tci-my-pc",
+		"--x--":                          "tci-x",
+		"":                               "tci-host",
+		"_":                              "tci-host",
+		long:                             "tci-" + long[:59],
+		strings.Repeat("a", 58) + "-bcd": "tci-" + strings.Repeat("a", 58),
+	} {
+		if got := machineLabel(name); got != want {
+			t.Errorf("machineLabel(%q) = %q, want %q", name, got, want)
+		}
+	}
 }
 
-// The status names the address others most likely use: the default route's.
-func TestLocalTargetFollowsDefaultRoute(t *testing.T) {
+// One registration, whatever the number of interfaces: the library answers
+// with the addresses of the interface a question came in on. The computer's own
+// host name, "Mac.lan" here, is the system responder's.
+func TestLocalRegistersOnceUnderOwnName(t *testing.T) {
 	b, f := newTestBuiltin(t)
 	f.ifaces = append(f.ifaces, on(en1, "10.0.0.5"))
-	f.def = &en1
 	_, states := publish(t, b, "A", 40001, "localhost")
-	wantAnnounced(t, states, "A", "tci-10-0-0-5.local")
-	f.take()
+	wantAnnounced(t, states, "A", own)
+	wantLog(t, f, self("A", 40001))
+}
 
-	f.set(func() { f.def = nil }) // no default route: the first
-	ticks(b, 6)
-	wantAnnounced(t, states, "A", self)
-	wantLog(t, f)
+func TestLocalReregistersWhenInterfacesChange(t *testing.T) {
+	for name, ifaces := range map[string][]ifaceAddr{
+		"one appears":     {on(en0, "192.168.1.5"), on(en1, "10.0.0.5")},
+		"another address": {on(en0, "192.168.1.6")},
+		"another one":     {on(en1, "192.168.1.5")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, f := newTestBuiltin(t)
+			_, states := publish(t, b, "A", 40001, "localhost")
+			wantAnnounced(t, states, "A", own)
+			f.take()
+
+			f.set(func() { f.sig, f.ifaces = "two", ifaces })
+			ticks(b, 1)
+			wantLog(t, f, stop(self("A", 40001)), self("A", 40001))
+			wantAnnounced(t, states, "A", own)
+		})
+	}
+}
+
+func TestLocalUntouchedWhenNothingChanges(t *testing.T) {
+	b, f := newTestBuiltin(t)
+	_, states := publish(t, b, "A", 40001, "localhost")
+	wantAnnounced(t, states, "A", own)
+	ticks(b, 12)
+	// Some other address, of an interface that is not announced on.
+	f.set(func() { f.sig = "two" })
+	ticks(b, 1)
+	wantLog(t, f, self("A", 40001))
 }
 
 func TestLocalWaitsWithoutNetwork(t *testing.T) {
@@ -310,8 +352,8 @@ func TestLocalWaitsWithoutNetwork(t *testing.T) {
 
 	f.set(func() { f.ifaces = ifaces })
 	ticks(b, 1)
-	wantLog(t, f, reg("A", 40001, "192.168.1.5", en0))
-	wantAnnounced(t, states, "A", self)
+	wantLog(t, f, self("A", 40001))
+	wantAnnounced(t, states, "A", own)
 }
 
 func TestTickFollowsInterfaceChange(t *testing.T) {
@@ -332,19 +374,6 @@ func TestTickFollowsInterfaceChange(t *testing.T) {
 	wantAnnounced(t, states, "A", "tci-192-168-9-9.local")
 }
 
-func TestInterfaceGoneClosesItsRegistration(t *testing.T) {
-	b, f := newTestBuiltin(t)
-	f.ifaces = append(f.ifaces, on(en1, "10.0.0.5"))
-	_, states := publish(t, b, "A", 40001, "localhost")
-	wantAnnounced(t, states, "A", self)
-	f.take()
-
-	f.set(func() { f.sig, f.ifaces = "two", f.ifaces[:1] })
-	ticks(b, 1)
-	wantLog(t, f, stop(reg("A", 40001, "10.0.0.5", en1)))
-	wantAnnounced(t, states, "A", self)
-}
-
 // An address of this computer is announced like "localhost", also when it
 // becomes one only after publishing.
 func TestOwnIPTargetIsLocal(t *testing.T) {
@@ -355,9 +384,8 @@ func TestOwnIPTargetIsLocal(t *testing.T) {
 
 	f.set(func() { f.sig, f.ifaces = "two", append(f.ifaces, on(en1, "10.0.0.5")) })
 	ticks(b, 1)
-	wantLog(t, f,
-		stop(reg("A", 40001, "10.0.0.5", en0)),
-		reg("A", 40001, "192.168.1.5", en0), reg("A", 40001, "10.0.0.5", en1))
+	wantLog(t, f, stop(reg("A", 40001, "10.0.0.5", en0)), self("A", 40001))
+	wantAnnounced(t, states, "A", own)
 }
 
 func TestHostnameResolvingToOwnAddressIsLocal(t *testing.T) {
@@ -370,8 +398,8 @@ func TestHostnameResolvingToOwnAddressIsLocal(t *testing.T) {
 			b, f := newTestBuiltin(t)
 			f.addrs = resolved
 			_, states := publish(t, b, "A", 40001, "flexpad")
-			wantAnnounced(t, states, "A", self)
-			wantLog(t, f, reg("A", 40001, "192.168.1.5", en0))
+			wantAnnounced(t, states, "A", own)
+			wantLog(t, f, self("A", 40001))
 		})
 	}
 }
@@ -453,9 +481,8 @@ func TestHostnameReResolveOnChange(t *testing.T) {
 // registered again.
 func TestInterfaceChangeReRegistersWhatChanged(t *testing.T) {
 	b, f := newTestBuiltin(t)
-	f.routed = nil
 	_, first := publish(t, b, "A", 40001, "localhost")
-	wantAnnounced(t, first, "A", self)
+	wantAnnounced(t, first, "A", own)
 	_, second := publish(t, b, "B", 50001, "192.168.1.50")
 	wantAnnounced(t, second, "B", "tci-192-168-1-50.local")
 	f.take()
@@ -463,18 +490,10 @@ func TestInterfaceChangeReRegistersWhatChanged(t *testing.T) {
 	ticks(b, 1)
 	wantLog(t, f)
 
-	// The one on all interfaces has to learn of the new set.
-	f.set(func() { f.sig = "two" })
+	f.set(func() { f.sig, f.ifaces = "two", append(f.ifaces, on(en1, "10.0.0.5")) })
 	ticks(b, 1)
-	wantLog(t, f, stop(reg("B", 50001, "192.168.1.50")), reg("B", 50001, "192.168.1.50"))
-	wantAnnounced(t, second, "B", "tci-192-168-1-50.local")
-
-	f.set(func() { f.sig, f.ifaces = "three", []ifaceAddr{on(en0, "192.168.1.6")} })
-	ticks(b, 1)
-	wantLog(t, f,
-		stop(reg("A", 40001, "192.168.1.5", en0)), reg("A", 40001, "192.168.1.6", en0),
-		stop(reg("B", 50001, "192.168.1.50")), reg("B", 50001, "192.168.1.50"))
-	wantAnnounced(t, first, "A", "tci-192-168-1-6.local")
+	wantLog(t, f, stop(self("A", 40001)), self("A", 40001)) // B's route is the same
+	wantAnnounced(t, first, "A", own)
 }
 
 func TestRegisterErrorIsState(t *testing.T) {
@@ -488,25 +507,47 @@ func TestRegisterErrorIsState(t *testing.T) {
 
 	f.set(func() { f.registerErr, f.sig = nil, "two" })
 	ticks(b, 1)
-	wantLog(t, f, reg("A", 40001, "192.168.1.5", en0))
-	wantAnnounced(t, states, "A", self)
+	wantLog(t, f, self("A", 40001))
+	wantAnnounced(t, states, "A", own)
 }
 
-func TestCloseKeepsSharedLocalAddress(t *testing.T) {
+// Without a fixed address the goodbye carries none, so nothing has to be sent
+// again.
+func TestCloseLeavesOtherLocalAlone(t *testing.T) {
 	b, f := newTestBuiltin(t)
 	first, a := publish(t, b, "A", 40001, "localhost")
-	wantAnnounced(t, a, "A", self)
+	wantAnnounced(t, a, "A", own)
 	_, c := publish(t, b, "C", 50001, "localhost")
-	wantAnnounced(t, c, "C", self)
+	wantAnnounced(t, c, "C", own)
 	f.take()
 
 	if err := first.Close(); err != nil {
 		t.Fatal(err)
 	}
-	wantLog(t, f,
-		stop(reg("A", 40001, "192.168.1.5", en0)),
-		stop(reg("C", 50001, "192.168.1.5", en0)),
-		reg("C", 50001, "192.168.1.5", en0))
+	wantLog(t, f, stop(self("A", 40001)))
+}
+
+// On Windows the library does not learn where a question came from and could
+// answer with no address at all, so a local service carries them all.
+func TestLocalCarriesAddressesWhereTheLibraryNeedsThem(t *testing.T) {
+	f := newFakeNet()
+	f.fixed, f.ifaces = true, append(f.ifaces, on(en1, "10.0.0.5"))
+	b := newBuiltin(f.deps())
+	t.Cleanup(func() { b.Close() })
+	with := func(instance string, port int) string {
+		return fmt.Sprintf("register %s %d tci-mac 192.168.1.5,10.0.0.5 on all", instance, port)
+	}
+	first, a := publish(t, b, "A", 40001, "localhost")
+	wantAnnounced(t, a, "A", own)
+	_, c := publish(t, b, "C", 50001, "localhost")
+	wantAnnounced(t, c, "C", own)
+	wantLog(t, f, with("A", 40001), with("C", 50001))
+
+	// Now the goodbye does withdraw the shared addresses.
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	wantLog(t, f, stop(with("A", 40001)), stop(with("C", 50001)), with("C", 50001))
 }
 
 // Closing a registration sends a goodbye for its address record, so another
@@ -615,7 +656,7 @@ func TestCloseDoesNotWaitForOtherLookups(t *testing.T) {
 	b := newBuiltin(f.deps())
 	// Not deferred: after a failure here, Close would hang too.
 	other, states := publish(t, b, "A", 40001, "localhost")
-	wantAnnounced(t, states, "A", self)
+	wantAnnounced(t, states, "A", own)
 	publish(t, b, "B", 50001, "slow")
 	<-f.waiting
 
@@ -639,7 +680,7 @@ func TestBackendCloseEndsLookupOfTick(t *testing.T) {
 func TestCloseShutsDown(t *testing.T) {
 	b, f := newTestBuiltin(t)
 	first, a := publish(t, b, "A", 40001, "localhost")
-	wantAnnounced(t, a, "A", self)
+	wantAnnounced(t, a, "A", own)
 	_, second := publish(t, b, "B", 50001, "192.168.1.50")
 	wantAnnounced(t, second, "B", "tci-192-168-1-50.local")
 	f.take()
@@ -649,7 +690,7 @@ func TestCloseShutsDown(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	wantLog(t, f, stop(reg("A", 40001, "192.168.1.5", en0)))
+	wantLog(t, f, stop(self("A", 40001)))
 
 	f.set(func() { f.routed = &en1 })
 	ticks(b, 6)
@@ -669,17 +710,4 @@ func TestCloseShutsDown(t *testing.T) {
 	if _, err := b.Publish(Service{Instance: "C", Port: 1}, func(State) {}); err == nil {
 		t.Error("Publish on a closed backend did not fail")
 	}
-}
-
-func TestOneInterfaceFailingDoesNotStopTheOthers(t *testing.T) {
-	b, f := newTestBuiltin(t)
-	f.ifaces = append(f.ifaces, on(en1, "10.0.0.5"))
-	f.failRegisters = 1 // en0
-	_, states := publish(t, b, "A", 40001, "localhost")
-	wantAnnounced(t, states, "A", "tci-10-0-0-5.local")
-	wantLog(t, f, reg("A", 40001, "10.0.0.5", en1))
-
-	ticks(b, 6) // tried again; the one that works is left alone
-	wantLog(t, f, reg("A", 40001, "192.168.1.5", en0))
-	wantAnnounced(t, states, "A", self)
 }
