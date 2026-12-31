@@ -93,7 +93,8 @@ library: it detects no conflicts) and reports the requested name.
 announced as **local**. Where the program itself resolves a host name (the
 built-in responder always; the Apple app to find the interface, see below)
 and the answer is one of this machine's own addresses, that announcement is
-local too.
+local too. The Go program decides this for an ip target when the entry is
+applied (start, add, edit), not again later.
 
 **Interfaces.** Measured on 2026-12-31 on a Mac that also has virtual-machine
 bridge interfaces: an ip announcement registered on every interface makes a
@@ -113,9 +114,14 @@ machines are not affected. So:
 - It falls back to **all interfaces** when the name does not resolve, there
   is no route, or the interface found is loopback, point-to-point or does not
   do multicast.
-- A host name that resolved before and now does not (a sleeping iPad) keeps
-  the interface it had. Only a name that has never resolved is on all
-  interfaces.
+- In the Apple app, a host name that resolved before and now does not (a
+  sleeping iPad) keeps the interface it had; only a name that has never
+  resolved is on all interfaces. (The built-in responder has no announcement
+  to keep in that case: it publishes the address, so an unresolved name is
+  withdrawn and shows the error, §5.1.)
+- A link-local IPv6 address without its zone (`fe80::1`) does not say which
+  interface it is on. It is never taken for one of this machine's own
+  addresses, and it is announced on all interfaces.
 - The choice is made again at least every 60 seconds, and in the Apple app also when
   the network path changes. A different answer registers the announcement
   again on the new interface.
@@ -140,6 +146,8 @@ machines are not affected. So:
   It is registered again when the set of interfaces or their addresses
   changes (looked at every 10 seconds, §5.1); an announcement that did not change
   is left alone. With no usable interface the announcement waits and says so.
+  A usable interface here is one with an IPv4 address: on a network with
+  only IPv6 the Go program's built-in responder announces nothing local.
   (One registration per interface with that interface's address was tried
   first and measured wrong on Linux: the library answers a question on
   whatever interface it arrives, so a client was handed the address of
@@ -214,7 +222,7 @@ and §4 are the contract that keeps the two alike.
   forces `.local` onto a host name, so a **hostname** target is resolved to
   an IP by the announcer and published as an **ip** target; resolved again
   every 60 s, re-published when the address changes; not resolvable: the
-  entry shows the error and is tried again every 15 s. It reads the network
+  entry shows the error and is tried again every 20 s. It reads the network
   interfaces only when a service is registered, so the backend compares the
   interface addresses every 10 s and, when they change (a laptop that joins
   Wi-Fi after the program started), registers again what the change touches:
