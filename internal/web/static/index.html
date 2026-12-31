@@ -3,10 +3,74 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>TCI Announcer</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
 </head>
 <body>
+<header>
 <h1>TCI Announcer</h1>
-<p>The program is running. This page is not finished yet.</p>
+<p id="about">&nbsp;</p>
+<noscript><p class="alert">This page needs JavaScript. Turn it on and reload.</p></noscript>
+</header>
+
+<main>
+<p id="offline" class="alert" role="alert" hidden>The announcer is not running.</p>
+
+<section aria-labelledby="list-title">
+<h2 id="list-title" tabindex="-1">Announcements</h2>
+<p id="empty" hidden>Nothing is announced yet. Add a TCI server below.</p>
+<ul id="announcements"></ul>
+</section>
+
+<section aria-labelledby="form-title">
+<h2 id="form-title">Add a TCI server</h2>
+<div id="detected-note" role="status" hidden>
+<p id="detected-found"></p>
+<p id="detected-warning" class="warning" hidden></p>
+</div>
+<form id="add-form" novalidate autocomplete="off">
+<p id="form-error" class="alert" role="alert" hidden></p>
+<div class="field">
+<label for="f-name">Name</label>
+<input id="f-name" name="name" type="text">
+</div>
+<div class="row">
+<div class="field host">
+<label for="f-host">Host</label>
+<input id="f-host" name="host" type="text" inputmode="url" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="localhost, 192.168.1.50 or radio.local" aria-describedby="host-hint">
+</div>
+<div class="field port">
+<label for="f-port">Port</label>
+<input id="f-port" name="port" type="text" inputmode="numeric" value="40001">
+</div>
+</div>
+<p id="host-hint" class="hint">Leave empty or type localhost for a TCI server on this computer.</p>
+<p id="test-result" role="status"></p>
+<div class="buttons">
+<button id="f-test" type="button">Test</button>
+<button id="f-save" type="submit" class="primary">Announce</button>
+<button id="f-cancel" type="button" hidden>Cancel</button>
+</div>
+</form>
+</section>
+</main>
+
+<template id="row">
+<li>
+<div class="what">
+<p class="name"></p>
+<p class="address"></p>
+<p class="status" role="status"><span class="mark" aria-hidden="true"></span><span class="text"></span></p>
+</div>
+<label class="switch"><input type="checkbox" role="switch"><span class="track" aria-hidden="true"></span><span class="hidden-label"></span></label>
+<div class="actions">
+<button type="button" class="edit">Edit</button>
+<button type="button" class="delete">Delete</button>
+</div>
+</li>
+</template>
 </body>
 </html>
