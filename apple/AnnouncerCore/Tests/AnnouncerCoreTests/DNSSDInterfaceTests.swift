@@ -1,4 +1,5 @@
 import XCTest
+import dnssd
 @testable import AnnouncerCore
 
 /// Which interface an announcement is registered on. No daemon is needed.
@@ -142,6 +143,139 @@ final class DNSSDInterfaceTests: XCTestCase {
         XCTAssertEqual(dns.records.map(\.interface), [8])
     }
 
+    /// The library keeps a record it could not remove, and calls it back when
+    /// it notices that the connection is lost.
+    func testFailedRemovalNeverReachesAReleasedRecord() async throws {
+        publisher.retryInterval = 0.1
+        network.routes = ["192.0.2.10": .interface(7), "192.0.2.11": .interface(7)]
+        let moving = publish("A", "192.0.2.10")
+        let staying = publish("B", "192.0.2.11")
+        try await waitFor(moving, .announced(name: "A", hostTarget: record))
+        try await waitFor(staying, .announced(name: "B", hostTarget: "tci-192-0-2-11.local"))
+
+        states = [:]
+        dns.killConnections()
+        network.routes["192.0.2.10"] = .interface(8)
+        publisher.recheckInterfaces()
+        try await waitFor(moving, .announced(name: "A", hostTarget: record))
+        try await wait("B failed and is back") {
+            self.hasFailed(staying) && self.states[staying]?.last == .announced(name: "B", hostTarget: "tci-192-0-2-11.local")
+        }
+        XCTAssertEqual(dns.callbacksToReleased, 0)
+        XCTAssertFalse(hasFailed(moving))
+        XCTAssertEqual(Set(dns.records.map { "\($0.name) \($0.interface)" }),
+                       ["\(record) 8", "tci-192-0-2-11.local 7"])
+    }
+
+    func testCancelOnDeadConnectionNeverReachesAReleasedRecord() async throws {
+        publisher.retryInterval = 0.1
+        network.routes = ["192.0.2.10": .interface(7), "192.0.2.11": .interface(7)]
+        let leaving = publish("A", "192.0.2.10")
+        let staying = publish("B", "192.0.2.11")
+        try await waitFor(leaving, .announced(name: "A", hostTarget: record))
+        try await waitFor(staying, .announced(name: "B", hostTarget: "tci-192-0-2-11.local"))
+
+        dns.killConnections()
+        publisher.cancel(leaving)
+        try await wait("B failed and is back") {
+            self.hasFailed(staying) && self.states[staying]?.last == .announced(name: "B", hostTarget: "tci-192-0-2-11.local")
+        }
+        XCTAssertEqual(dns.callbacksToReleased, 0)
+        XCTAssertEqual(dns.records, [.init(name: "tci-192-0-2-11.local", interface: 7)])
+    }
+
+    func testHostnameThatStopsResolvingKeepsItsInterface() async throws {
+        network.addresses["radio.example.com"] = "192.0.2.20"
+        network.routes["192.0.2.20"] = .interface(9)
+        let token = publish("A", "radio.example.com")
+        try await waitFor(token, .announced(name: "A", hostTarget: "radio.example.com"))
+
+        network.addresses = [:]
+        let before = network.resolves
+        publisher.recheckInterfaces()
+        try await wait("resolved again") { self.network.resolves == before + 1 }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(dns.history, ["+ A 9"])
+    }
+
+    func testRestartAllRegistersHostnameAtOnceWhereItWas() async throws {
+        network.addresses["radio.example.com"] = "192.0.2.20"
+        network.routes["192.0.2.20"] = .interface(9)
+        let token = publish("A", "radio.example.com")
+        try await waitFor(token, .announced(name: "A", hostTarget: "radio.example.com"))
+
+        states = [:]
+        network.resolveDelay = 0.6
+        network.addresses = [:]
+        let start = Date()
+        publisher.restartAll()
+        try await waitFor(token, .announced(name: "A", hostTarget: "radio.example.com"))
+        XCTAssertLessThan(Date().timeIntervalSince(start), 0.4, "it does not wait for the name")
+        try await Task.sleep(nanoseconds: 900_000_000)
+        XCTAssertEqual(dns.history, ["+ A 9", "- A 9", "+ A 9"])
+    }
+
+    func testLaterOfTwoOverlappingLookupsWins() async throws {
+        network.addresses["radio.example.com"] = "192.0.2.20"
+        network.routes = ["192.0.2.20": .interface(9), "192.0.2.21": .interface(8)]
+        let token = publish("A", "radio.example.com")
+        try await waitFor(token, .announced(name: "A", hostTarget: "radio.example.com"))
+
+        // The first is slow and gets an answer that is outdated when it arrives.
+        let before = network.resolves
+        network.addresses["radio.example.com"] = "192.0.2.21"
+        network.resolveDelay = 0.3
+        publisher.recheckInterfaces()
+        try await wait("the first runs") { self.network.resolves == before + 1 }
+        network.addresses["radio.example.com"] = "192.0.2.20"
+        network.resolveDelay = 0
+        for _ in 0..<5 { publisher.recheckInterfaces() }
+        try await wait("the second ran") { self.network.resolves == before + 2 }
+        try await Task.sleep(nanoseconds: 400_000_000)
+        XCTAssertEqual(network.resolves, before + 2, "one at a time, and once more for all five")
+        XCTAssertEqual(dns.history, ["+ A 9"], "the outdated answer moved nothing")
+    }
+
+    func testLookupFromBeforeRestartIsIgnored() async throws {
+        network.addresses["radio.example.com"] = "192.0.2.21"
+        network.routes = ["192.0.2.20": .interface(9), "192.0.2.21": .interface(8)]
+        network.resolveDelay = 0.3
+        let token = publish("A", "radio.example.com")
+        try await wait("the first runs") { self.network.resolves == 1 }
+        network.addresses["radio.example.com"] = "192.0.2.20"
+        network.resolveDelay = 0
+        publisher.restartAll()
+        try await waitFor(token, .announced(name: "A", hostTarget: "radio.example.com"))
+        XCTAssertEqual(dns.history, ["+ A 9"])
+    }
+
+    func testRecheckRestartsWhatTheDaemonRefused() async throws {
+        network.routes = ["192.0.2.10": .interface(7), "192.0.2.11": .interface(8)]
+        dns.serviceErrors[7] = DNSServiceErrorType(kDNSServiceErr_BadInterfaceIndex)
+        let refused = publish("A", "192.0.2.10")
+        let live = publish("B", "192.0.2.11")
+        try await waitFor(live, .announced(name: "B", hostTarget: "tci-192-0-2-11.local"))
+        try await wait("refused") { self.hasFailed(refused) }
+
+        states = [:]
+        dns.serviceErrors = [:]
+        publisher.recheckInterfaces()
+        try await waitFor(refused, .announced(name: "A", hostTarget: record))
+        XCTAssertNil(states[live], "a live one is left alone")
+    }
+
+    func testRecheckRestartsAfterAddressNameConflict() async throws {
+        network.routes["192.0.2.10"] = .interface(7)
+        dns.recordErrors[record] = DNSServiceErrorType(kDNSServiceErr_NameConflict)
+        let token = publish("A", "192.0.2.10")
+        try await wait("refused") { self.hasFailed(token) }
+
+        dns.recordErrors = [:]
+        publisher.recheckInterfaces()
+        try await waitFor(token, .announced(name: "A", hostTarget: record))
+        XCTAssertEqual(dns.records, [.init(name: record, interface: 7)])
+    }
+
     func testLocalIsUntouched() async throws {
         let token = publish("A", "localhost")
         try await waitFor(token, .announced(name: "A", hostTarget: "this-mac.local"))
@@ -150,6 +284,10 @@ final class DNSSDInterfaceTests: XCTestCase {
         XCTAssertEqual(dns.history, ["+ A 0"])
         XCTAssertEqual(dns.services, [.init(name: "A", interface: 0, host: nil)])
         XCTAssertEqual(network.lookups, 0)
+    }
+
+    private func hasFailed(_ token: UUID) -> Bool {
+        (states[token] ?? []).contains { if case .failed = $0 { return true } else { return false } }
     }
 
     private func publish(_ name: String, _ host: String) -> UUID {
@@ -190,6 +328,7 @@ private final class FakeNetwork: @unchecked Sendable {
     private var _addresses: [String: String] = [:]
     private var _lookups = 0
     private var _resolveDelay: TimeInterval = 0
+    private var _resolves = 0
 
     var routes: [String: InterfaceRoute.Result] {
         get { lock.withLock { _routes } }
@@ -204,6 +343,8 @@ private final class FakeNetwork: @unchecked Sendable {
         set { lock.withLock { _resolveDelay = newValue } }
     }
     var lookups: Int { lock.withLock { _lookups } }
+    /// How many were begun.
+    var resolves: Int { lock.withLock { _resolves } }
 
     func lookup(_ address: String) -> InterfaceRoute.Result {
         lock.withLock {
@@ -213,7 +354,12 @@ private final class FakeNetwork: @unchecked Sendable {
     }
 
     func resolve(_ host: String) -> String? {
-        Thread.sleep(forTimeInterval: resolveDelay)
-        return addresses[host]
+        // The answer is the one of the beginning, however long it takes.
+        let (address, delay) = lock.withLock {
+            _resolves += 1
+            return (_addresses[host], _resolveDelay)
+        }
+        Thread.sleep(forTimeInterval: delay)
+        return address
     }
 }

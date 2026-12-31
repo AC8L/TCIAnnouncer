@@ -2,7 +2,8 @@ import Foundation
 import dnssd
 @testable import AnnouncerCore
 
-/// Stands in for the daemon: accepts everything and says so on the queue it was given.
+/// Stands in for the daemon: accepts everything, unless told otherwise, and
+/// says so on the queue it was given.
 final class FakeDNSSD: @unchecked Sendable {
     struct Service: Equatable {
         let name: String
@@ -22,13 +23,63 @@ final class FakeDNSSD: @unchecked Sendable {
     private var queues: [OpaquePointer: DispatchQueue] = [:]
     private var alive: Set<OpaquePointer> = []
     private var liveServices: [OpaquePointer: Service] = [:]
-    private var liveRecords: [OpaquePointer: (connection: OpaquePointer, record: Record)] = [:]
+    private var liveRecords: [OpaquePointer: LinkedRecord] = [:]
+    private var deadConnections: Set<OpaquePointer> = []
+    private var _callbacksToReleased = 0
+    private var _recordErrors: [String: DNSServiceErrorType] = [:]
+    private var _serviceErrors: [UInt32: DNSServiceErrorType] = [:]
+
+    /// A record the library holds, with what it calls when the connection is lost.
+    private struct LinkedRecord {
+        let connection: OpaquePointer
+        let record: Record
+        /// The publisher's object behind the C context. Weak: C does not keep it alive.
+        weak var context: AnyObject?
+        let connectionLost: () -> Void
+    }
     private var log: [String] = []
 
     var services: [Service] { lock.withLock { Array(liveServices.values) } }
     var records: [Record] { lock.withLock { liveRecords.values.map(\.record) } }
     /// Every registration and removal, in order.
     var history: [String] { lock.withLock { log } }
+
+    /// How often a callback was due whose context was released already. The
+    /// real library would have used the freed object; the call is left out here.
+    var callbacksToReleased: Int { lock.withLock { _callbacksToReleased } }
+
+    /// What the daemon answers for a record of this name; none means accepted.
+    var recordErrors: [String: DNSServiceErrorType] {
+        get { lock.withLock { _recordErrors } }
+        set { lock.withLock { _recordErrors = newValue } }
+    }
+    /// The same for a service on this interface.
+    var serviceErrors: [UInt32: DNSServiceErrorType] {
+        get { lock.withLock { _serviceErrors } }
+        set { lock.withLock { _serviceErrors = newValue } }
+    }
+
+    /// Cuts the connections there are. As with the real library, the next use
+    /// of one fails, and then its records are told.
+    func killConnections() {
+        lock.withLock { deadConnections.formUnion(liveRecords.values.map(\.connection)) }
+    }
+
+    private func noticeLoss(of connection: OpaquePointer) -> DNSServiceErrorType {
+        queues[connection]!.async { [self] in
+            let linked = lock.withLock {
+                alive.contains(connection) ? liveRecords.values.filter { $0.connection == connection } : []
+            }
+            for entry in linked {
+                if entry.context == nil {
+                    lock.withLock { _callbacksToReleased += 1 }
+                } else {
+                    entry.connectionLost()
+                }
+            }
+        }
+        return DNSServiceErrorType(kDNSServiceErr_ServiceNotRunning)
+    }
 
     var calls: DNSSDCalls {
         var calls = DNSSDCalls()
@@ -57,8 +108,9 @@ final class FakeDNSSD: @unchecked Sendable {
                                       host: host.map { String(cString: $0) })
                 liveServices[new] = service
                 log.append("+ \(service.name) \(interface)")
+                let error = _serviceErrors[interface] ?? 0
                 pending[new] = {
-                    callback!(new, DNSServiceFlags(kDNSServiceFlagsAdd), 0, service.name, "_tci._tcp", "local.", context)
+                    callback!(new, DNSServiceFlags(kDNSServiceFlagsAdd), error, service.name, "_tci._tcp", "local.", context)
                 }
             }
             return 0
@@ -77,20 +129,29 @@ final class FakeDNSSD: @unchecked Sendable {
         }
         calls.registerRecord = { [self] connection, ref, _, interface, name, _, _, _, _, _, callback, context in
             lock.withLock {
+                if deadConnections.contains(connection!) { return noticeLoss(of: connection!) }
                 let new = makeRef()
                 ref!.pointee = new
                 let record = Record(name: String(cString: name!), interface: interface)
-                liveRecords[new] = (connection!, record)
+                liveRecords[new] = LinkedRecord(
+                    connection: connection!, record: record,
+                    context: Unmanaged<AnyObject>.fromOpaque(context!).takeUnretainedValue(),
+                    connectionLost: {
+                        callback!(connection, nil, 0, DNSServiceErrorType(kDNSServiceErr_ServiceNotRunning), context)
+                    })
                 log.append("+ \(record.name) \(interface)")
-                answer(on: connection!) { callback!(connection, new, 0, 0, context) }
+                let error = _recordErrors[record.name] ?? 0
+                answer(on: connection!) { callback!(connection, new, 0, error, context) }
+                return 0
             }
-            return 0
         }
-        calls.removeRecord = { [self] _, ref, _ in
+        calls.removeRecord = { [self] connection, ref, _ in
             lock.withLock {
+                // The record stays linked.
+                if deadConnections.contains(connection!) { return noticeLoss(of: connection!) }
                 if let entry = liveRecords[ref!] { removeRecord(ref!, entry.record) }
+                return 0
             }
-            return 0
         }
         return calls
     }

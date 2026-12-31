@@ -120,9 +120,16 @@ public final class DNSSDPublisher: ServicePublishing, @unchecked Sendable {
 
     public func restartAll() {
         queue.async {
+            let last = self.registrations.values.map { ($0, $0.route) }
             self.registrations.values.forEach(self.withdraw)
-            self.registrations.values.forEach { registration in
-                self.update(registration)
+            for (registration, route) in last {
+                registration.isLookupOutdated = registration.isLookingUp
+                if case .hostname = registration.spec.target, let route {
+                    // At once where it was: resolving the name can take seconds.
+                    self.apply(route, to: registration)
+                } else {
+                    self.update(registration)
+                }
                 self.findRoute(for: registration)
             }
         }
@@ -147,27 +154,54 @@ public final class DNSSDPublisher: ServicePublishing, @unchecked Sendable {
         case .ip(let address):
             apply(lookup(address.text), to: registration)
         case .hostname(let host):
-            registration.lookupsStarted += 1
-            let number = registration.lookupsStarted
-            let (resolve, lookup) = (resolve, lookup)
-            DispatchQueue.global(qos: .utility).async { [weak self, queue] in
-                let route = resolve(host).map(lookup) ?? .any
-                queue.async {
-                    // Not when cancelled, nor when a later lookup was faster.
-                    guard let self, self.registrations[registration.token] != nil,
-                          number > registration.lookupsApplied else { return }
-                    registration.lookupsApplied = number
-                    self.apply(route, to: registration)
-                }
-            }
+            findRoute(for: registration, host: host)
         }
     }
 
+    /// Off the queue, one lookup at a time for each registration.
+    private func findRoute(for registration: Registration, host: String) {
+        guard !registration.isLookingUp else {
+            registration.lookAgain = true
+            return
+        }
+        registration.isLookingUp = true
+        let (resolve, lookup) = (resolve, lookup)
+        DispatchQueue.global(qos: .utility).async { [weak self, queue] in
+            let found = resolve(host).map(lookup)
+            queue.async { self?.lookupEnded(for: registration, host: host, found: found) }
+        }
+    }
+
+    /// `found` nil: the name does not resolve.
+    private func lookupEnded(for registration: Registration, host: String, found: InterfaceRoute.Result?) {
+        let (isOutdated, again) = (registration.isLookupOutdated, registration.lookAgain)
+        registration.isLookingUp = false
+        registration.isLookupOutdated = false
+        registration.lookAgain = false
+        guard registrations[registration.token] != nil else { return }
+
+        // The network may have changed since it began. While nothing is
+        // announced yet, its answer is still better than waiting for the next.
+        if !isOutdated, !again || registration.route == nil {
+            if let found { registration.resolvedRoute = found }
+            // A name that is gone for now (a sleeping iPad) stays where it was.
+            apply(registration.resolvedRoute ?? .any, to: registration)
+        }
+        if again { findRoute(for: registration, host: host) }
+    }
+
     private func apply(_ route: InterfaceRoute.Result, to registration: Registration) {
-        guard route != registration.route else { return }
+        guard route != registration.route || isRefused(registration) else { return }
         withdraw(registration)
         registration.route = route
         start(registration)
+    }
+
+    /// Failed, and not because the daemon is gone: the retry timer sees to that.
+    /// Just after a network change the daemon may not know the interface yet.
+    private func isRefused(_ registration: Registration) -> Bool {
+        let failure = registration.failure ?? record(of: registration)?.failure
+        return failure?.isDaemonGone == false
     }
 
     private func withdraw(_ registration: Registration) {
@@ -358,11 +392,11 @@ public final class DNSSDPublisher: ServicePublishing, @unchecked Sendable {
         var error = register(record)
         if isDaemonGone(error) {
             // The connection may have died unnoticed: once more, on a new one.
-            abandonConnection(error, sparing: record)
+            abandonConnection(sparing: record)
             error = register(record)
         }
         if isDaemonGone(error) {
-            abandonConnection(error)
+            abandonConnection()
         }
         if error != kDNSServiceErr_NoError {
             fail(record, error)
@@ -403,13 +437,13 @@ public final class DNSSDPublisher: ServicePublishing, @unchecked Sendable {
         // Otherwise it comes from a connection already given up on.
         guard let connection, source == connection else { return }
         // Before looking at `ref`, which is nil when the whole connection is lost.
-        if isDaemonGone(error) { return abandonConnection(error) }
+        if isDaemonGone(error) { return abandonConnection() }
         guard let current = record.ref, current == ref else { return }
         if error == kDNSServiceErr_NoError {
             record.isRegistered = true
             updateUsers(of: record)
         } else {
-            _ = dns.removeRecord(connection, ref, 0)
+            remove(record, from: connection)
             fail(record, error)
         }
     }
@@ -418,14 +452,25 @@ public final class DNSSDPublisher: ServicePublishing, @unchecked Sendable {
         guard let record = records[key] else { return }
         record.users.remove(user)
         guard record.users.isEmpty else { return }
+        if let connection {
+            if records.count == 1 {
+                // Takes the record along. An idle connection could die unnoticed.
+                dns.deallocate(connection)
+                self.connection = nil
+            } else {
+                remove(record, from: connection)
+            }
+        }
+        // Not before: C may hold a pointer to it until here.
         records[key] = nil
-        guard let connection else { return }
-        if records.isEmpty {
-            // Takes the record along. An idle connection could die unnoticed.
-            dns.deallocate(connection)
-            self.connection = nil
-        } else if let ref = record.ref {
-            _ = dns.removeRecord(connection, ref, 0)
+    }
+
+    /// `record` must still be in `records`: when it cannot be removed, the
+    /// library keeps it and may call it back until the connection is freed.
+    private func remove(_ record: AddressRecord, from connection: DNSServiceRef) {
+        guard let ref = record.ref else { return }
+        if dns.removeRecord(connection, ref, 0) != kDNSServiceErr_NoError {
+            abandonConnection()
         }
     }
 
@@ -434,18 +479,18 @@ public final class DNSSDPublisher: ServicePublishing, @unchecked Sendable {
         record.isRegistered = false
         record.failure = Failure(error)
         if error == kDNSServiceErr_NameConflict {
-            record.failure?.message = "Another device on the network already uses the name \(record.key.address.proxyLabel).local for a different address. Turn off the other announcer, then turn this announcement off and on."
+            record.failure?.message = "Another device on the network already uses the name \(record.key.address.proxyLabel).local for a different address. Turn off the other announcer; this announcement then comes back within a minute."
         }
         updateUsers(of: record)
     }
 
-    /// The daemon dropped us, and with us every record on the connection. The
-    /// next record gets a new connection. `spared` is not reported as failed.
-    private func abandonConnection(_ error: DNSServiceErrorType, sparing spared: AddressRecord? = nil) {
+    /// The connection is lost, and with it every record on it: they are tried
+    /// again, on a new one. `spared` is not reported as failed.
+    private func abandonConnection(sparing spared: AddressRecord? = nil) {
         guard let connection else { return }
         self.connection = nil
         let lost = Array(records.values)
-        lost.filter { $0 !== spared }.forEach { fail($0, error) }
+        lost.filter { $0 !== spared }.forEach { fail($0, DNSServiceErrorType(kDNSServiceErr_DefunctConnection)) }
         // Later, because this may run inside one of its callbacks.
         queue.async { [dns] in
             dns.deallocate(connection)
@@ -492,9 +537,13 @@ private final class Registration {
     weak var publisher: DNSSDPublisher?
     /// Nil until it is found.
     var route: InterfaceRoute.Result?
-    /// The later of two overlapping lookups counts, whichever ends first.
-    var lookupsStarted = 0
-    var lookupsApplied = 0
+    /// What the host name led to when it last resolved.
+    var resolvedRoute: InterfaceRoute.Result?
+    var isLookingUp = false
+    /// Asked for while one was running.
+    var lookAgain = false
+    /// The running lookup began before a restart: its answer does not count.
+    var isLookupOutdated = false
     /// The address record this uses.
     var recordKey: RecordKey?
     var ref: DNSServiceRef?

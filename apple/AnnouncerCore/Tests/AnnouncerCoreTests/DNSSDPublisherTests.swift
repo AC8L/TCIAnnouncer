@@ -280,6 +280,40 @@ final class DNSSDPublisherTests: XCTestCase {
         XCTAssertEqual(listings, [.init(name: name, interface: index)])
     }
 
+    /// Our own old registration must not count as a name collision.
+    func testMoveKeepsNameAndLeavesNothingBehind() async throws {
+        let (_, interface) = try defaultRoute()
+        let route = RouteBox(.interface(if_nametoindex(interface)))
+        let publisher = DNSSDPublisher(lookup: { _ in route.value })
+        let name = randomName()
+        let proxy = "tci-192-0-2-10.local"
+        let publication = publish(name, 40001, try classifyHost("192.0.2.10"), by: publisher)
+        _ = try await publication.announced()
+        var listings = await DNSSDTestBrowser.listings(for: 2).filter { $0.name.hasPrefix(name) }
+        XCTAssertEqual(listings, [.init(name: name, interface: if_nametoindex(interface))])
+
+        for next in [InterfaceRoute.Result.any, .own] {
+            publication.states = []
+            route.value = next
+            publisher.recheckInterfaces()
+            for _ in 0..<100 where publication.states.isEmpty {
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+            let (announced, hostTarget) = try await publication.announced()
+            XCTAssertEqual(announced, name)
+            // Long enough for a late rename to show.
+            try await Task.sleep(nanoseconds: 4_000_000_000)
+            XCTAssertEqual(publication.states, [.starting, .announced(name: name, hostTarget: hostTarget)])
+            listings = await DNSSDTestBrowser.listings(for: 2).filter { $0.name.hasPrefix(name) }
+            XCTAssertEqual(Set(listings.map(\.name)), [name])
+            let resolved = await DNSSDTestBrowser.resolve(instance: name)
+            XCTAssertEqual(resolved?.hostTarget.lowercased(), hostTarget + ".")
+            XCTAssertEqual(hostTarget == proxy, next == .any)
+        }
+        let address = await DNSSDTestBrowser.address(of: proxy)
+        XCTAssertNil(address)
+    }
+
     /// Reads the routing table; nothing is sent.
     private func defaultRoute() throws -> (gateway: String, interface: String) {
         let route = Process()
@@ -371,6 +405,19 @@ private final class Publication {
             }
         }
         throw PublishFailed(message: "not announced within 8 s")
+    }
+}
+
+/// A route the test changes while the publisher reads it.
+private final class RouteBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var route: InterfaceRoute.Result
+
+    init(_ route: InterfaceRoute.Result) { self.route = route }
+
+    var value: InterfaceRoute.Result {
+        get { lock.withLock { route } }
+        set { lock.withLock { route = newValue } }
     }
 }
 

@@ -16,6 +16,16 @@ final class InterfaceRouteTests: XCTestCase {
         }
     }
 
+    func testLinkLocalWithoutZoneIsAny() {
+        XCTAssertEqual(InterfaceRoute.lookup(address: "fe80::1"), .any)
+        // Not even this machine's own: only with the zone is it clear which one is meant.
+        for address in ownAddresses() where address.text.hasPrefix("fe80") {
+            let bare = String(address.text.prefix { $0 != "%" })
+            XCTAssertEqual(InterfaceRoute.lookup(address: bare), .any, bare)
+            XCTAssertEqual(InterfaceRoute.lookup(address: "\(bare)%\(address.interface)"), .own, address.text)
+        }
+    }
+
     func testNeighbourIsOnTheInterfaceOfItsNetwork() throws {
         // Another address of the same /24 or smaller network goes out where ours is.
         guard let own = ownAddresses().first(where: { $0.isLAN && !$0.text.contains(":") }),
@@ -45,8 +55,12 @@ final class InterfaceRouteTests: XCTestCase {
 
     func testResolveGivesUpInTime() {
         let start = Date()
-        XCTAssertNil(InterfaceRoute.resolveFirstAddress(host: "tcia-test-nobody.local", timeout: 0.2))
-        XCTAssertLessThan(Date().timeIntervalSince(start), 1)
+        let answer = InterfaceRoute.resolveFirstAddress(host: "radio.example.com", timeout: 0.1) { _ in
+            Thread.sleep(forTimeInterval: 1)
+            return "192.0.2.10"
+        }
+        XCTAssertNil(answer)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 0.8)
     }
 
     private struct OwnAddress {

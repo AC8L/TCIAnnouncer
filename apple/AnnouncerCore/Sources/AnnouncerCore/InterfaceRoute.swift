@@ -16,6 +16,8 @@ struct InterfaceRoute {
     static func lookup(address: String) -> Result {
         guard let target = SocketAddress(numeric: address) else { return .any }
         if target.isLoopback { return .own }
+        // Without its zone it does not say which interface it is on.
+        if target.isLinkLocal, target.scope == 0 { return .any }
         let own = ownAddresses()
         if own.contains(where: { $0.owns(target) }) { return .own }
 
@@ -28,17 +30,18 @@ struct InterfaceRoute {
 
     /// The first address of a host name, with a zone where it needs one; nil
     /// when there is none within `timeout`. Blocks: not for the main thread.
-    static func resolveFirstAddress(host: String, timeout: TimeInterval) -> String? {
+    static func resolveFirstAddress(host: String, timeout: TimeInterval,
+                                    resolver: @escaping (String) -> String? = firstAddress) -> String? {
         guard !host.isEmpty else { return nil }
         let answer = Answer()
         // `getaddrinfo` cannot be stopped: a late answer is dropped.
         DispatchQueue.global(qos: .utility).async {
-            answer.set(firstAddress(of: host))
+            answer.set(resolver(host))
         }
         return answer.wait(timeout)
     }
 
-    private static func firstAddress(of host: String) -> String? {
+    private static func firstAddress(_ host: String) -> String? {
         var hints = addrinfo()
         hints.ai_socktype = SOCK_DGRAM
         var list: UnsafeMutablePointer<addrinfo>?
@@ -72,7 +75,7 @@ struct InterfaceRoute {
         return sequence(first: list, next: { $0?.pointee.ifa_next }).compactMap { entry in
             guard let entry = entry?.pointee, entry.ifa_flags & UInt32(IFF_UP) != 0,
                   let address = entry.ifa_addr.flatMap({ SocketAddress($0) }) else { return nil }
-            return OwnAddress(address: address, index: if_nametoindex(entry.ifa_name), flags: Int32(entry.ifa_flags))
+            return OwnAddress(address: address, index: if_nametoindex(entry.ifa_name), flags: Int32(bitPattern: entry.ifa_flags))
         }
     }
 }
@@ -88,11 +91,7 @@ private struct OwnAddress {
     }
 
     func owns(_ target: SocketAddress) -> Bool {
-        guard address.bytes == target.bytes else { return false }
-        guard target.isLinkLocal else { return true }
-        // Every Mac has fe80::1 on its loopback, which says nothing about a
-        // fe80::1 on the network.
-        return target.scope == 0 ? flags & IFF_LOOPBACK == 0 : target.scope == index
+        address.bytes == target.bytes && (!target.isLinkLocal || target.scope == index)
     }
 }
 
