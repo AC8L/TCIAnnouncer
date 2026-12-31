@@ -1,0 +1,225 @@
+# TCI Announcer: design
+
+Date: 2026-12-31
+
+## 1. Purpose
+
+Some TCI servers (SmartSDR for Mac, SmartSDR for iOS) do not announce
+themselves by Bonjour (mDNS / DNS-SD). Some TCI clients (RadioMail 2) find
+servers only by Bonjour. TCI Announcer fills the gap: it announces a TCI
+server that runs on the same machine, or on another machine, so a browsing
+client lists it. It is not a TCI server and it never relays TCI traffic: the
+client connects straight to the server the announcement points at.
+
+Platforms: macOS, iOS, Windows, Linux (Raspberry Pi included).
+
+Test clients: RadioMail 2 (Bonjour only), JS8Call-Mobile (also takes a manual
+address).
+
+## 2. What is announced
+
+Measured from a working announcer (Link705, `dns-sd -L "Link705 on <machine>"
+_tci._tcp local.` gives `<machine>.local.:40001`, no TXT):
+
+- Service type `_tci._tcp`, domain `local`.
+- One PTR + SRV + (empty) TXT per announcement. No TXT keys.
+- SRV port: the TCI server's port. SRV target: see §3.
+
+## 3. Target rules (identical in the Go and Swift code)
+
+The user gives a **host** string and a **port**. The host is classified:
+
+Normalise first: trim spaces; drop one pair of surrounding `[` `]`; drop one
+trailing dot.
+
+| Input | Kind | What is published |
+|---|---|---|
+| empty, `localhost` (any case), a loopback IP (`127.0.0.0/8`, `::1`) | **local** | An ordinary registration: the SRV target is this machine's own mDNS host name, and the system answers its addresses. |
+| any other IP literal (v4 or v6; IPv4-mapped v6 is unmapped to v4) | **ip** | A proxy host record `tci-<ip>.local` (A or AAAA) with the IP, where `<ip>` is the canonical text of the address with every `.` and `:` replaced by `-`; the SRV target is that name. |
+| a host name | **hostname** | The SRV target is the name itself. No address record: whoever owns the name answers for it. A name with no dot gets `.local` appended. Stored lower-case. |
+
+Rejected with a message that says why: an IPv6 zone (`fe80::1%en0`), the
+unspecified addresses `0.0.0.0` and `::`, a name whose last label is all
+digits (`192.168.1`, `999.1.1.1`: a mistyped IP), a label that is empty,
+longer than 63 bytes, begins or ends with `-`, or has a character outside
+`A-Z a-z 0-9 -`; a name longer than 253 bytes; anything with `/` or a space;
+`host:port` in the host field (message: the port goes in its own field).
+
+Test vectors (both implementations carry all of them):
+
+| Host input | Result |
+|---|---|
+| `` / ` localhost ` / `LOCALHOST` / `127.0.0.1` / `127.5.6.7` / `::1` / `[::1]` | local |
+| `192.168.1.50` | ip, proxy label `tci-192-168-1-50` |
+| `fe80::1` | ip, proxy label `tci-fe80--1` |
+| `2001:DB8::10` and `[2001:db8::10]` | ip `2001:db8::10`, proxy label `tci-2001-db8--10` |
+| `::ffff:192.168.1.5` | ip `192.168.1.5`, proxy label `tci-192-168-1-5` |
+| `flexpad` | hostname `flexpad.local` |
+| `Johns-iPad.local.` | hostname `johns-ipad.local` |
+| `radio.example.com` | hostname `radio.example.com` |
+| `fe80::1%en0`, `0.0.0.0`, `::`, `192.168.1`, `999.1.1.1`, `bad host`, `a..b`, `-x.com`, `x-.com`, `http://x`, `host:40001`, a 64-byte label | error |
+
+**Port:** an integer 1 to 65535.
+
+**Instance name** (the name a client lists): trimmed; 1 to 63 bytes of
+UTF-8; no control characters. Two announcements of one announcer may not have
+the same name (compared without case).
+
+**Suggested name** (prefill only, the user can change it), with `<dev>` the
+TCI server's `device` value or `TCI` when unknown, truncated to 63 bytes on a
+character boundary:
+
+- local: `<dev> on <machine>` (`<machine>` = this machine's host name up to
+  the first dot; `<dev>` alone when the machine name is empty)
+- ip: `<dev> at <ip>`
+- hostname: `<dev> at <first label of the name>`
+
+Examples: `FLEX-6700 on Mac`, `TCI at 192.168.1.50`, `FLEX-6700 at johns-ipad`.
+
+**Limits:** at most 16 announcements.
+
+**Shared address record:** two announcements with the same IP (different
+ports) share one `tci-<ip>.local` record. Removing one keeps the record for
+the other.
+
+**Name collision:** when another service on the network already has the
+instance name, the backend's own renaming is used (Bonjour: `Name (2)`;
+Avahi: `Name #2`) and the name actually announced is shown to the user.
+
+## 4. TCI probe (identical rules in Go and Swift)
+
+Used to detect a local server and for the "Test" button. Measured against
+SmartSDR for Mac on `127.0.0.1:40001`: a WebSocket server; right after the
+`101` it sends text messages, one or more `;`-terminated commands each:
+`protocol:CommonRadio,2.1;` `device:FLEX-6700;` … (ExpertSDR sends
+`protocol:ExpertSDR3,1.9;`, and `ready;` at the end of the greeting.)
+
+- Connect by TCP, do a WebSocket client handshake for `/`, require `101`.
+- Read text messages. Split on `;`. The command name (before `:`) compares
+  without case. Take `protocol:<name>,<version>` and `device:<name>`.
+- Stop as soon as both are known, at a `ready` command, at a close frame, or
+  2 seconds after the handshake; the whole probe never exceeds 3 seconds.
+- **It is a TCI server exactly when a `protocol` command was seen.** `device`
+  may stay empty. Anything else is "not a TCI server": no `101`, an HTTP
+  page, a port that accepts and says nothing, a frame over 1 MiB.
+- The probe sends nothing but the handshake and a close frame. Never a TCI
+  command: a probe must not change the radio.
+- Probes run only on demand (the app starts, the user asks). Never on a
+  timer: every probe is a client connection the TCI server sees.
+
+**Local detection:** probe `127.0.0.1` on ports `40001, 50001, 40002, 50002`
+at the same time (40001: ExpertSDR2, SmartSDR for Mac / iOS, Link705; 50001:
+ExpertSDR3, Thetis, AetherSDR). Results in that port order. For each server
+found, **loopback-only** is checked: a plain TCP connect (500 ms) to the
+machine's first non-loopback IPv4 address on the same port. Refused or timed
+out means loopback-only: the server cannot be reached through the address the
+announcement gives, and the UI says so ("only listens on this computer's
+loopback address; allow network connections in the TCI program"). No
+non-loopback address: not flagged.
+
+**Prefill:** the first server found that has no local announcement on its
+port prefills the add form: host `localhost`, its port, the suggested name.
+Nothing is announced until the user confirms.
+
+## 5. Two programs
+
+| | Go program `tci-announcer` | Apple app `TCI Announcer` |
+|---|---|---|
+| Platforms | Windows, Linux (Pi), macOS (as a headless / CLI alternative) | macOS 13+, iOS 16+ |
+| UI | A web page it serves itself, opened in the browser | SwiftUI |
+| mDNS | Linux: Avahi over D-Bus when avahi-daemon answers, else built-in responder. Windows, macOS: built-in responder | The system's Bonjour (`dns_sd` API) |
+| Settings | JSON file | UserDefaults |
+
+Why two: iOS allows mDNS only through the system's Bonjour API (raw multicast
+needs an entitlement Apple grants case by case), and an iOS app needs a
+native UI; a Go binary is the simplest thing to ship for Windows and a Pi,
+with no cgo so every target cross-compiles from one machine. The rules of §3
+and §4 are the contract that keeps the two alike.
+
+### 5.1 Go program
+
+- `tci-announcer [--listen 127.0.0.1:8737] [--config <file>] [--backend auto|avahi|builtin] [--no-browser] [--version]`
+- Config: `<os.UserConfigDir>/tci-announcer/config.json` unless `--config`.
+  `{"version":1,"announcements":[{"id":"1a2b3c4d","name":"FLEX-6700 on Mac","host":"localhost","port":40001,"enabled":true}]}`.
+  A missing file is an empty config. A file that does not parse stops the
+  program with a message; it is never overwritten. Written atomically.
+- On start: announce every enabled entry, serve the UI, print its URL, open
+  the browser (not with `--no-browser`; not on Linux without `DISPLAY` or
+  `WAYLAND_DISPLAY`).
+- On SIGINT / SIGTERM: withdraw every announcement (mDNS goodbye), exit 0.
+- **Built-in responder** (`github.com/libp2p/zeroconf/v2`; measured on macOS:
+  its records are seen by the system's own Bonjour on the same machine). It
+  forces `.local` onto a host name, so a **hostname** target is resolved to
+  an IP by the announcer and published as an **ip** target; resolved again
+  every 60 s, re-published when the address changes; not resolvable: the
+  entry shows the error and is tried again every 15 s. It reads the network
+  interfaces only when a service is registered, so the backend compares the
+  interface addresses every 10 s and registers everything again when they
+  change (a laptop that joins Wi-Fi after the program started). Record TTL
+  120 s.
+- **Avahi backend:** one entry group per announcement; `AddService` with the
+  host of §3; `AddAddress` (flag no-reverse) for a proxy record, shared per
+  IP; a collision takes `GetAlternativeServiceName` and tries again (at most
+  10 times); when avahi-daemon restarts, everything is published again.
+- **Web UI security:** the default listen address is loopback. Requests with
+  an `Origin` whose host is not the request's `Host` are refused (403).
+  While listening on loopback only, a `Host` that is not `localhost`,
+  `127.0.0.1` or `[::1]` is refused (DNS rebinding). `POST` / `PUT` need
+  `Content-Type: application/json`. Bodies over 64 KiB are refused. There is
+  no login: `--listen 0.0.0.0:8737` (a headless Pi) opens the page to the
+  LAN, and the README says so.
+
+HTTP API (JSON):
+
+| Method, path | Body | Answer |
+|---|---|---|
+| `GET /api/state` | | `{"version","backend","hostname","announcements":[{id,name,host,port,enabled,"status":{"state","announcedName","target","error"}}]}` |
+| `POST /api/announcements` | `{name,host,port,enabled}` | 201, the entry |
+| `PUT /api/announcements/{id}` | `{name,host,port,enabled}` | 200, the entry |
+| `DELETE /api/announcements/{id}` | | 204 |
+| `GET /api/detect` | | `{"found":[{"port","device","protocol","version","loopbackOnly","suggestedName","alreadyAnnounced"}]}` |
+| `POST /api/probe` | `{host,port}` | `{"ok":true,"device","protocol","version","suggestedName"}` or `{"ok":false,"error"}` |
+
+`status.state` is `disabled`, `starting`, `announcing` or `error`.
+`status.target` is `<SRV target>:<port>`. Errors: 400 `{"error","field"}`
+for input, 404 for an unknown id.
+
+### 5.2 Apple app
+
+- One multiplatform SwiftUI target (macOS + iOS), bundle id
+  `io.github.ac8l.TCIAnnouncer`, logic in a local Swift package
+  `apple/AnnouncerCore` that `swift test` runs on a Mac.
+- Bonjour through `dns_sd`: `DNSServiceRegister` with its `host` argument
+  for the SRV target of §3, `DNSServiceRegisterRecord` for the proxy record.
+- Probe through `NWConnection` with the WebSocket protocol (not `URLSession`:
+  App Transport Security would refuse `ws://`).
+- Settings in UserDefaults under `announcements.v1`, as a JSON **string**
+  (so a launch argument `-announcements.v1 '<json>'` seeds it in a test run).
+- macOS: a window, plus a menu bar item (the announcer keeps running with
+  the window closed), plus "Launch at login" (`SMAppService`). App Sandbox
+  with the network client and server entitlements.
+- iOS: `NSLocalNetworkUsageDescription`, `NSBonjourServices` = `_tci._tcp`.
+  iOS suspends an app in the background and then drops its Bonjour
+  registrations. The app registers again whenever it becomes active, and
+  has a switch "Keep announcing in background", off by default, that keeps
+  the app running with a silent audio session that mixes with other audio
+  (`UIBackgroundModes` = `audio`). The UI and the README say what the switch
+  costs (battery; not something the App Store accepts).
+
+## 6. What is verified where
+
+- This Mac: Go tests; the Go program against the system's Bonjour
+  (`dns-sd -B/-L/-G`); the web UI in a browser; Swift package tests against
+  the real mDNSResponder; the Mac app; the iOS app in the Simulator; the
+  local SmartSDR TCI server for the probe.
+- Docker (Linux): the Avahi backend against a real avahi-daemon
+  (`scripts/test-avahi-docker.sh`).
+- Not verifiable here, said so in the README: Windows at run time (compiled
+  and unit-tested only; CI runs the tests on Windows), an iOS device (the
+  background switch), a real Pi.
+
+## 7. Out of scope
+
+Relaying or proxying TCI traffic. A tray icon. Installers and signed
+releases. Android. Editing another announcer's records. A login for the web
+UI.

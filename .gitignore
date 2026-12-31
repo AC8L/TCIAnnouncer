@@ -1,0 +1,13 @@
+# build output
+/dist/
+/tci-announcer
+/tci-announcer.exe
+.build/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+
+# local tooling
+.superpowers/
+.remember/
+.DS_Store
