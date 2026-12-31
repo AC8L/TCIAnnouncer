@@ -5,9 +5,11 @@ package announce
 import (
 	"net"
 	"net/netip"
+	"slices"
+	"strconv"
 )
 
-// ifaceAddr is a network interface and its IPv4 address.
+// ifaceAddr is a network interface and one of its IPv4 addresses.
 type ifaceAddr struct {
 	iface net.Interface
 	addr  netip.Addr
@@ -26,8 +28,8 @@ func usable(flags net.Flags) bool {
 	return flags&need == need && flags&(net.FlagLoopback|net.FlagPointToPoint) == 0
 }
 
-// localInterfaces returns every usable interface that has an IPv4 address,
-// with that address (its first, when it has several).
+// localInterfaces returns every usable interface's IPv4 addresses, one entry
+// for each.
 func localInterfaces() ([]ifaceAddr, error) {
 	ifaces, err := net.Interfaces()
 	if err != nil {
@@ -38,14 +40,20 @@ func localInterfaces() ([]ifaceAddr, error) {
 		if !usable(iface.Flags) {
 			continue
 		}
-		for _, ip := range addressesOf(iface) {
-			if ip.Is4() {
-				list = append(list, ifaceAddr{iface, ip})
-				break
-			}
-		}
+		list = append(list, ipv4Entries(iface, addressesOf(iface))...)
 	}
 	return list, nil
+}
+
+// ipv4Entries pairs iface with each IPv4 address among addrs.
+func ipv4Entries(iface net.Interface, addrs []netip.Addr) []ifaceAddr {
+	var list []ifaceAddr
+	for _, ip := range addrs {
+		if ip.Is4() {
+			list = append(list, ifaceAddr{iface, ip})
+		}
+	}
+	return list
 }
 
 func addressesOf(iface net.Interface) []netip.Addr {
@@ -64,13 +72,17 @@ func addressesOf(iface net.Interface) []netip.Addr {
 // routeFor says which interface the system reaches ip through, and whether ip
 // is an address of this computer. Nothing is sent: connecting a UDP socket
 // only picks the local address. iface is nil, without an error, when that
-// interface cannot be announced on.
+// interface cannot be announced on, and for a link-local IPv6 address: without
+// a zone it names no interface, and it is never taken for this computer's own.
 func routeFor(ip net.IP) (iface *net.Interface, own bool, err error) {
 	target, ok := netip.AddrFromSlice(ip)
 	if !ok {
 		return nil, false, &net.AddrError{Err: "not an IP address", Addr: ip.String()}
 	}
 	target = target.Unmap()
+	if target.Is6() && target.IsLinkLocalUnicast() {
+		return nil, false, nil
+	}
 	ifaces, err := net.Interfaces()
 	if err != nil {
 		return nil, target.IsLoopback(), err
@@ -99,4 +111,24 @@ func routeFor(ip net.IP) (iface *net.Interface, own bool, err error) {
 		}
 	}
 	return nil, own, nil
+}
+
+// zoneRoute is routeFor for a link-local address whose zone, as the system gave
+// it, names the interface. iface is nil when that cannot be announced on.
+func zoneRoute(ip netip.Addr) (iface *net.Interface, own bool) {
+	i, err := net.InterfaceByName(ip.Zone())
+	if err != nil {
+		index, convErr := strconv.Atoi(ip.Zone())
+		if convErr != nil {
+			return nil, false
+		}
+		if i, err = net.InterfaceByIndex(index); err != nil {
+			return nil, false
+		}
+	}
+	own = slices.Contains(addressesOf(*i), ip.WithZone(""))
+	if !usable(i.Flags) {
+		return nil, own
+	}
+	return i, own
 }

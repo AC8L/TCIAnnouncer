@@ -28,7 +28,9 @@ type fakeNet struct {
 	ifaces   []ifaceAddr    // this computer's usable interfaces
 	routed   *net.Interface // the way to any other address
 	routeErr error
-	fixed    bool // the library cannot tell where a question came from (Windows)
+	ifErr    error      // reading the interfaces fails
+	ownLL    netip.Addr // this computer's link-local address, on any interface
+	fixed    bool       // the library cannot tell where a question came from (Windows)
 
 	failRegisters int           // fail this many registrations
 	failLookups   int           // fail this many lookups
@@ -147,7 +149,17 @@ func (f *fakeNet) deps() builtinDeps {
 		interfaces: func() ([]ifaceAddr, error) {
 			f.mu.Lock()
 			defer f.mu.Unlock()
-			return slices.Clone(f.ifaces), nil
+			return slices.Clone(f.ifaces), f.ifErr
+		},
+		zoneRoute: func(ip netip.Addr) (*net.Interface, bool) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			for _, i := range []net.Interface{en0, en1} {
+				if i.Name == ip.Zone() {
+					return &i, ip.WithZone("") == f.ownLL
+				}
+			}
+			return nil, false
 		},
 		resolve: func(ctx context.Context, host string) ([]netip.Addr, error) {
 			f.mu.Lock()
@@ -413,7 +425,6 @@ func TestHostnameResolvesToProxy(t *testing.T) {
 		"first IPv4 wins":   {addrs("2001:db8::1", "192.168.1.60", "192.168.1.61"), "tci-192-168-1-60", "192.168.1.60"},
 		"IPv6 when no IPv4": {addrs("2001:db8::1"), "tci-2001-db8--1", "2001:db8::1"},
 		"IPv4 in IPv6 form": {addrs("::ffff:192.168.1.62"), "tci-192-168-1-62", "192.168.1.62"},
-		"zone dropped":      {addrs("fe80::1%en0"), "tci-fe80--1", "fe80::1"},
 		"loopback skipped":  {addrs("127.0.1.1", "192.168.1.63"), "tci-192-168-1-63", "192.168.1.63"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -531,11 +542,11 @@ func TestCloseLeavesOtherLocalAlone(t *testing.T) {
 // answer with no address at all, so a local service carries them all.
 func TestLocalCarriesAddressesWhereTheLibraryNeedsThem(t *testing.T) {
 	f := newFakeNet()
-	f.fixed, f.ifaces = true, append(f.ifaces, on(en1, "10.0.0.5"))
+	f.fixed, f.ifaces = true, append(f.ifaces, on(en0, "192.168.1.6"), on(en1, "10.0.0.5"))
 	b := newBuiltin(f.deps())
 	t.Cleanup(func() { b.Close() })
 	with := func(instance string, port int) string {
-		return fmt.Sprintf("register %s %d tci-mac 192.168.1.5,10.0.0.5 on all", instance, port)
+		return fmt.Sprintf("register %s %d tci-mac 192.168.1.5,192.168.1.6,10.0.0.5 on all", instance, port)
 	}
 	first, a := publish(t, b, "A", 40001, "localhost")
 	wantAnnounced(t, a, "A", own)
@@ -709,5 +720,160 @@ func TestCloseShutsDown(t *testing.T) {
 	wantLog(t, f)
 	if _, err := b.Publish(Service{Instance: "C", Port: 1}, func(State) {}); err == nil {
 		t.Error("Publish on a closed backend did not fail")
+	}
+}
+
+// The zone the system gives with a link-local answer says which interface.
+func TestHostnameWithZonedLinkLocalAnswer(t *testing.T) {
+	b, f := newTestBuiltin(t)
+	f.addrs = addrs("fe80::9%en1")
+	_, states := publish(t, b, "A", 40001, "flexpad")
+	wantAnnounced(t, states, "A", "tci-fe80--9.local")
+	wantLog(t, f, reg("A", 40001, "fe80::9", en1))
+}
+
+func TestHostnameWithOwnZonedLinkLocalAnswerIsLocal(t *testing.T) {
+	b, f := newTestBuiltin(t)
+	f.addrs, f.ownLL = addrs("fe80::9%en0"), netip.MustParseAddr("fe80::9")
+	_, states := publish(t, b, "A", 40001, "flexpad")
+	wantAnnounced(t, states, "A", own)
+	wantLog(t, f, self("A", 40001))
+}
+
+func TestRoutedAddressChangeRegistersAgain(t *testing.T) {
+	b, f := newTestBuiltin(t)
+	f.ifaces = []ifaceAddr{on(en0, "192.168.1.5"), on(en0, "192.168.1.6")}
+	_, states := publish(t, b, "A", 40001, "192.168.1.50")
+	wantAnnounced(t, states, "A", "tci-192-168-1-50.local")
+	f.take()
+
+	one := reg("A", 40001, "192.168.1.50", en0)
+	for i, ifaces := range [][]ifaceAddr{
+		{on(en0, "192.168.1.7"), on(en0, "192.168.1.6")}, // the first of two
+		{on(en0, "192.168.1.7"), on(en0, "192.168.1.8")}, // the last
+	} {
+		f.set(func() { f.sig, f.ifaces = fmt.Sprint(i), ifaces })
+		ticks(b, 1)
+		wantLog(t, f, stop(one), one)
+	}
+}
+
+func TestMoveFromAllInterfacesRegistersOnce(t *testing.T) {
+	b, f := newTestBuiltin(t)
+	f.routed = nil
+	_, states := publish(t, b, "A", 40001, "192.168.1.50")
+	wantAnnounced(t, states, "A", "tci-192-168-1-50.local")
+	f.take()
+
+	f.set(func() { f.routed = &en0 })
+	ticks(b, 6)
+	wantLog(t, f, stop(reg("A", 40001, "192.168.1.50")), reg("A", 40001, "192.168.1.50", en0))
+}
+
+func TestMoveFromAllInterfacesWithSharedAddress(t *testing.T) {
+	b, f := newTestBuiltin(t)
+	f.routed = nil
+	_, first := publish(t, b, "A", 40001, "192.168.1.50")
+	wantAnnounced(t, first, "A", "tci-192-168-1-50.local")
+	_, second := publish(t, b, "B", 50001, "192.168.1.50")
+	wantAnnounced(t, second, "B", "tci-192-168-1-50.local")
+	f.take()
+
+	f.set(func() { f.routed = &en0 })
+	ticks(b, 6)
+	wantLog(t, f,
+		stop(reg("A", 40001, "192.168.1.50")), reg("A", 40001, "192.168.1.50", en0),
+		// B is still on all interfaces and has lost the address on the others
+		stop(reg("B", 50001, "192.168.1.50")), reg("B", 50001, "192.168.1.50"),
+		// B moves too: A has its address from B's new registration
+		stop(reg("B", 50001, "192.168.1.50")), reg("B", 50001, "192.168.1.50", en0))
+}
+
+// A goodbye on the old interface withdraws the address another announcement
+// still has there.
+func TestMoveToAnotherInterfaceKeepsSharedAddress(t *testing.T) {
+	b, f := newTestBuiltin(t)
+	_, first := publish(t, b, "A", 40001, "192.168.1.50")
+	wantAnnounced(t, first, "A", "tci-192-168-1-50.local")
+	_, second := publish(t, b, "B", 50001, "192.168.1.50")
+	wantAnnounced(t, second, "B", "tci-192-168-1-50.local")
+	f.take()
+
+	f.set(func() { f.routed = &en1 })
+	ticks(b, 6)
+	wantLog(t, f,
+		stop(reg("A", 40001, "192.168.1.50", en0)), reg("A", 40001, "192.168.1.50", en1),
+		stop(reg("B", 50001, "192.168.1.50", en0)), reg("B", 50001, "192.168.1.50", en0),
+		stop(reg("B", 50001, "192.168.1.50", en0)), reg("B", 50001, "192.168.1.50", en1))
+}
+
+func TestRegisterErrorIsTriedAgainAfterAMinute(t *testing.T) {
+	for host, want := range map[string]string{"localhost": self("A", 40001), "192.168.1.50": reg("A", 40001, "192.168.1.50", en0)} {
+		t.Run(host, func(t *testing.T) {
+			b, f := newTestBuiltin(t)
+			f.failRegisters = 1
+			_, states := publish(t, b, "A", 40001, host)
+			wantError(t, states, "register failed")
+
+			ticks(b, 5)
+			wantLog(t, f)
+			ticks(b, 1)
+			wantLog(t, f, want)
+		})
+	}
+}
+
+func TestInterfaceReadErrorKeepsTheRegistration(t *testing.T) {
+	for _, host := range []string{"localhost", "192.168.1.50"} {
+		t.Run(host, func(t *testing.T) {
+			b, f := newTestBuiltin(t)
+			_, states := publish(t, b, "A", 40001, host)
+			if s := next(t, states); !s.Announced {
+				t.Fatalf("state = %+v, want announced", s)
+			}
+			f.take()
+
+			f.set(func() { f.sig, f.ifErr = "two", errors.New("cannot read") })
+			ticks(b, 7)
+			wantLog(t, f)
+			select {
+			case s := <-states:
+				t.Errorf("state = %+v, want none", s)
+			case <-time.After(50 * time.Millisecond):
+			}
+		})
+	}
+}
+
+func TestInterfaceReadErrorWithNothingRegisteredIsState(t *testing.T) {
+	b, f := newTestBuiltin(t)
+	f.ifErr = errors.New("cannot read")
+	_, states := publish(t, b, "A", 40001, "localhost")
+	wantError(t, states, "cannot read")
+	wantLog(t, f)
+}
+
+// The system may list interfaces and addresses in any order.
+func TestOrderOfInterfacesDoesNotMatter(t *testing.T) {
+	for _, fixed := range []bool{false, true} {
+		t.Run(fmt.Sprint("fixed addresses ", fixed), func(t *testing.T) {
+			f := newFakeNet()
+			f.fixed = fixed
+			f.ifaces = []ifaceAddr{on(en1, "10.0.0.5"), on(en0, "192.168.1.6"), on(en0, "192.168.1.5")}
+			b := newBuiltin(f.deps())
+			t.Cleanup(func() { b.Close() })
+			_, states := publish(t, b, "A", 40001, "localhost")
+			wantAnnounced(t, states, "A", own)
+			_, remote := publish(t, b, "B", 40001, "192.168.1.50")
+			wantAnnounced(t, remote, "B", "tci-192-168-1-50.local")
+			f.take()
+
+			f.set(func() {
+				f.sig = "two"
+				slices.Reverse(f.ifaces)
+			})
+			ticks(b, 1)
+			wantLog(t, f)
+		})
 	}
 }

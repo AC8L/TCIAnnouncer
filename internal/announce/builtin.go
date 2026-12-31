@@ -13,6 +13,7 @@
 package announce
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -38,7 +39,11 @@ const (
 	recordTTL      = 120 // seconds
 )
 
-var errNoNetwork = errors.New("No network yet. It will be announced when one appears.")
+var (
+	errNoNetwork = errors.New("No network yet. It will be announced when one appears.")
+	// errUnread leaves a registration as it is.
+	errUnread = errors.New("cannot read the network interfaces")
+)
 
 type shutdowner interface{ Shutdown() }
 
@@ -51,8 +56,9 @@ type builtinDeps struct {
 	route      func(ip net.IP) (iface *net.Interface, own bool, err error) // routeFor
 	interfaces func() ([]ifaceAddr, error)                                 // localInterfaces
 	resolve    func(ctx context.Context, host string) ([]netip.Addr, error)
-	ifaceSig   func() string // changes when the interface addresses change
-	hostname   func() string // os.Hostname
+	ifaceSig   func() string                                        // changes when the interface addresses change
+	hostname   func() string                                        // os.Hostname
+	zoneRoute  func(ip netip.Addr) (iface *net.Interface, own bool) // zoneRoute
 	// fixedAddrs: the library does not learn which interface a question came in
 	// on, so a local service must carry its addresses.
 	fixedAddrs bool
@@ -87,11 +93,18 @@ type registration struct {
 type goodbye struct {
 	host  string
 	iface int
+	// again is where a new registration announces the address at once: an
+	// interface, 0 for all, or nowhere.
+	again int
 }
+
+const nowhere = -1
 
 // drops says whether g withdrew the address that r announced.
 func (g goodbye) drops(r record) bool {
-	return r.ips != "" && g.host == r.host && (g.iface == 0 || r.iface == 0 || g.iface == r.iface)
+	return r.ips != "" && g.host == r.host &&
+		(g.iface == 0 || r.iface == 0 || g.iface == r.iface) &&
+		g.again != 0 && g.again != r.iface
 }
 
 func newPlan(label, sig string, addrs []netip.Addr, iface *net.Interface) *plan {
@@ -162,6 +175,7 @@ func NewBuiltin() Backend {
 		resolve:    lookupHost,
 		ifaceSig:   interfaceSignature,
 		hostname:   machineName,
+		zoneRoute:  zoneRoute,
 		fixedAddrs: runtime.GOOS == "windows", // golang.org/x/net: no control messages
 	})
 }
@@ -296,30 +310,54 @@ func (p *builtinPub) plan(sig string) (*plan, error) {
 			return nil, err
 		}
 	}
+	var iface *net.Interface
+	var own bool
+	var err error
+	if ip.Zone() != "" {
+		iface, own = p.b.d.zoneRoute(ip)
+		ip = ip.WithZone("")
+	} else {
+		iface, own, err = p.b.d.route(ip.AsSlice())
+	}
 	label, addrs := target.ProxyLabel(ip), []netip.Addr{ip}
-	iface, own, err := p.b.d.route(ip.AsSlice())
 	switch {
 	case own:
 		return p.b.localPlan()
 	case err != nil || iface == nil:
 		return newPlan(label, sig, addrs, nil), nil
 	}
-	var at string
-	list, _ := p.b.d.interfaces()
+	list, err := p.b.interfaces()
+	if err != nil {
+		return nil, err
+	}
+	var at []string
 	for _, i := range list {
 		if i.iface.Index == iface.Index {
-			at = i.addr.String()
+			at = append(at, i.addr.String())
 		}
 	}
-	return newPlan(label, at, addrs, iface), nil
+	return newPlan(label, strings.Join(at, " "), addrs, iface), nil
+}
+
+// interfaces lists the usable interfaces' addresses in an order that does not
+// depend on how the system happens to list them.
+func (b *builtin) interfaces() ([]ifaceAddr, error) {
+	list, err := b.d.interfaces()
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errUnread, err)
+	}
+	slices.SortFunc(list, func(x, y ifaceAddr) int {
+		return cmp.Or(cmp.Compare(x.iface.Index, y.iface.Index), x.addr.Compare(y.addr))
+	})
+	return list, nil
 }
 
 // localPlan is one registration on all interfaces under the program's own name.
 // It changes when the usable interfaces or their addresses do.
 func (b *builtin) localPlan() (*plan, error) {
-	list, err := b.d.interfaces()
+	list, err := b.interfaces()
 	if err != nil {
-		return nil, fmt.Errorf("cannot read the network interfaces: %w", err)
+		return nil, err
 	}
 	if len(list) == 0 {
 		return nil, errNoNetwork
@@ -336,8 +374,7 @@ func (b *builtin) localPlan() (*plan, error) {
 }
 
 // apply ends an attempt: unless what is wanted is registered already, it
-// withdraws what is and registers want. It returns the address records it has
-// withdrawn and not announced there again.
+// withdraws what is and registers want. It returns the goodbyes this sent.
 func (p *builtinPub) apply(want *plan, err error) (gone []goodbye) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -346,6 +383,9 @@ func (p *builtinPub) apply(want *plan, err error) (gone []goodbye) {
 		return nil
 	}
 	p.waiting = errors.Is(err, errNoNetwork)
+	if errors.Is(err, errUnread) && p.reg != nil {
+		return nil
+	}
 	if err != nil {
 		gone = p.withdraw()
 		p.report(State{Err: err})
@@ -355,9 +395,8 @@ func (p *builtinPub) apply(want *plan, err error) (gone []goodbye) {
 		return nil
 	}
 	gone = p.withdraw()
-	if p.open(*want) && len(gone) > 0 && gone[0].host == want.host &&
-		(want.iface == 0 || want.iface == gone[0].iface) {
-		return nil // the new registration announces the address again
+	if p.open(*want) && len(gone) > 0 && gone[0].host == want.host {
+		gone[0].again = want.iface
 	}
 	return gone
 }
@@ -415,14 +454,15 @@ func (p *builtinPub) withdraw() (gone []goodbye) {
 	}
 	p.reg.server.Shutdown()
 	if p.reg.ips != "" { // else the library's goodbye carries no address
-		gone = []goodbye{{p.reg.host, p.reg.iface}}
+		gone = []goodbye{{p.reg.host, p.reg.iface, nowhere}}
 	}
 	p.reg = nil
 	return gone
 }
 
 // resolve returns the address to publish for a host name: its first IPv4
-// address, or its first IPv6 address when it has no IPv4.
+// address, or its first IPv6 address when it has no IPv4. A link-local IPv6
+// answer keeps its zone.
 func (p *builtinPub) resolve() (netip.Addr, error) {
 	name := p.svc.Target.Host
 	found, err := p.b.d.resolve(p.ctx, name)
@@ -431,7 +471,10 @@ func (p *builtinPub) resolve() (netip.Addr, error) {
 	}
 	var v6, loopback netip.Addr
 	for _, ip := range found {
-		ip = ip.Unmap().WithZone("")
+		ip = ip.Unmap()
+		if !ip.IsLinkLocalUnicast() {
+			ip = ip.WithZone("") // else it says which interface: see plan
+		}
 		switch {
 		case ip.IsUnspecified():
 		case ip.IsLoopback():
