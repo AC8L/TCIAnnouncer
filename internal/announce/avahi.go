@@ -43,8 +43,10 @@ type avahiGroup interface {
 type avahiEvent int
 
 const (
-	daemonUp   avahiEvent = iota // avahi-daemon appeared on the bus
-	daemonDown                   // avahi-daemon left the bus
+	daemonUp      avahiEvent = iota // avahi-daemon appeared on the bus
+	daemonDown                      // avahi-daemon left the bus
+	serverBusy                      // the daemon is registering or changing its host name
+	serverRunning                   // the daemon's host name is settled
 )
 
 // avahiGroupState is a StateChanged signal of an entry group.
@@ -67,6 +69,7 @@ var (
 	errAvahiCollision = errors.New("name collision")
 
 	errAvahiDown = errors.New("avahi-daemon is not running: this will be announced when it starts again")
+	errAvahiLost = errors.New("the connection to avahi-daemon was lost: restart TCI Announcer")
 )
 
 type avahiBackend struct {
@@ -80,7 +83,8 @@ type avahiBackend struct {
 
 	op    sync.Mutex // guards what follows and the publications; held while calling the daemon
 	ended bool       // the connection is closed
-	down  bool       // the daemon is not there
+	away  error      // why the daemon cannot be used now, nil when it can
+	busy  bool       // the daemon left the running state
 	pubs  []*avahiPub
 	addrs map[netip.Addr]*avahiEntry // the proxy host records, shared by the publications
 }
@@ -142,10 +146,12 @@ func (b *avahiBackend) Publish(svc Service, onState func(State)) (Publication, e
 func (p *avahiPub) run(onState func(State)) {
 	b := p.b
 	b.op.Lock()
-	if !b.ended && p.ctx.Err() == nil {
-		b.pubs = append(b.pubs, p)
-		b.start(p)
+	if b.ended || p.ctx.Err() != nil { // closed before it began
+		b.op.Unlock()
+		return
 	}
+	b.pubs = append(b.pubs, p)
+	b.start(p)
 	b.op.Unlock()
 
 	for {
@@ -161,14 +167,20 @@ func (p *avahiPub) run(onState func(State)) {
 	}
 }
 
-// watchDaemon follows avahi-daemon as it goes and comes back.
+// watchDaemon follows avahi-daemon as it goes, comes back and changes its host
+// name.
 func (b *avahiBackend) watchDaemon() {
 	for {
 		select {
 		case e, ok := <-b.c.Events():
 			b.op.Lock()
-			if !b.ended {
-				b.daemonChanged(ok && e == daemonUp)
+			switch {
+			case b.ended:
+			case !ok:
+				b.away = errAvahiLost
+				b.restart()
+			default:
+				b.daemonChanged(e)
 			}
 			b.op.Unlock()
 			if !ok {
@@ -180,10 +192,30 @@ func (b *avahiBackend) watchDaemon() {
 	}
 }
 
-// daemonChanged forgets every entry group, for they ended with the old daemon,
-// and publishes everything again if there is a new one. b.op is held.
-func (b *avahiBackend) daemonChanged(up bool) {
-	b.down = !up
+// daemonChanged takes an event of the daemon. b.op is held.
+func (b *avahiBackend) daemonChanged(e avahiEvent) {
+	switch e {
+	case daemonDown:
+		b.away, b.busy = errAvahiDown, false
+		b.restart()
+	case daemonUp:
+		b.away, b.busy = nil, false
+		b.restart()
+	case serverBusy:
+		b.busy = true
+	case serverRunning:
+		// The host name may be another one now, and a service keeps the one
+		// it was added with.
+		if b.busy && b.away == nil {
+			b.busy = false
+			b.restart()
+		}
+	}
+}
+
+// restart drops every entry group and publishes everything again, or reports
+// why that cannot be done now. b.op is held.
+func (b *avahiBackend) restart() {
 	for _, p := range b.pubs {
 		b.withdraw(p)
 	}
@@ -195,8 +227,8 @@ func (b *avahiBackend) daemonChanged(up bool) {
 // start publishes p from scratch. b.op is held.
 func (b *avahiBackend) start(p *avahiPub) {
 	p.name, p.collisions, p.err = p.svc.Instance, 0, nil
-	if b.down {
-		b.fail(p, errAvahiDown)
+	if b.away != nil {
+		b.fail(p, b.away)
 		return
 	}
 	p.report()

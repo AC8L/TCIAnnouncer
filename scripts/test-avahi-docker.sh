@@ -44,6 +44,10 @@ start_driver() {
 }
 stop_driver() { in_container sh -c 'kill -TERM "$(cat /tmp/$1.pid)"' sh "$1"; }
 driver_gone() { in_container sh -c '! kill -0 "$(cat /tmp/$1.pid)" 2>/dev/null' sh "$1"; }
+# announced_times <id> <name> <n>: the driver reported it as announced n times or more.
+announced_times() {
+	(($(in_container grep -c "^STATE $2 announced=true" "/tmp/$1.log" || true) >= $3))
+}
 driver_said() { in_container grep -qF -- "$2" "/tmp/$1.log"; }
 
 browse() { in_container avahi-browse "$1" _tci._tcp 2>/dev/null || true; }
@@ -113,6 +117,15 @@ check "4 avahi-daemon is stopped" 10 avahi_gone
 check "4 the driver says so" 10 driver_said one 'err="avahi-daemon is not running'
 start_avahi
 check "4 all four are listed again after a restart" 10 listed local ip ip2 host
+for name in local ip ip2 host; do
+	check "4 the driver announces $name again" 10 announced_times one "$name" 2
+done
+
+# Avahi does the same by itself when another host on the network has the name.
+in_container avahi-set-host-name "$host-2"
+check "6 local resolves to $host-2.local after the host is renamed" 15 resolved local "$host-2.local" "" 40001
+check "6 the driver shows the new target" 10 driver_said one "STATE local announced=true instance=\"local\" target=\"$host-2.local\""
+check "6 all four are still listed" 10 listed local ip ip2 host
 
 stop_driver one
 check "5 the driver stops" 5 driver_gone one

@@ -26,6 +26,8 @@ const (
 	avahiAny       int32  = -1 // every interface, IPv4 and IPv6
 	avahiNoReverse uint32 = 16 // no PTR record from the address to the name
 
+	avahiServerRunning int32 = 2 // the server's state, of its StateChanged signal
+
 	busTimeout = 5 * time.Second
 )
 
@@ -81,6 +83,8 @@ func dialAvahi() (*dbusConn, error) {
 			dbus.WithMatchMember("NameOwnerChanged"), dbus.WithMatchArg(0, avahiName)),
 		bus.AddMatchSignal(dbus.WithMatchSender(avahiName), dbus.WithMatchInterface(avahiEntryGroup),
 			dbus.WithMatchMember("StateChanged")),
+		bus.AddMatchSignal(dbus.WithMatchSender(avahiName), dbus.WithMatchInterface(avahiServer),
+			dbus.WithMatchMember("StateChanged"), dbus.WithMatchObjectPath("/")),
 	)
 	if err == nil {
 		_, err = c.serverString("GetVersionString")
@@ -107,6 +111,17 @@ func (c *dbusConn) dispatch(signals <-chan *dbus.Signal) {
 			}
 			if after != "" {
 				c.send(daemonUp)
+			}
+		case avahiServer + ".StateChanged":
+			var code int32
+			var text string
+			if dbus.Store(s.Body, &code, &text) != nil {
+				continue
+			}
+			if code == avahiServerRunning {
+				c.send(serverRunning)
+			} else {
+				c.send(serverBusy)
 			}
 		case avahiEntryGroup + ".StateChanged":
 			var code int32

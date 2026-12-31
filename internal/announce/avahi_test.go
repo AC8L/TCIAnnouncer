@@ -20,6 +20,7 @@ type fakeAvahi struct {
 
 	mu          sync.Mutex
 	log         []string
+	host        string
 	groups      int
 	serviceErrs []error // what the next AddService calls return
 	addressErr  error
@@ -42,7 +43,11 @@ func (f *fakeAvahi) add(format string, args ...any) {
 	f.set(func() { f.log = append(f.log, fmt.Sprintf(format, args...)) })
 }
 
-func (f *fakeAvahi) HostNameFqdn() (string, error) { return "pi.local", nil }
+func (f *fakeAvahi) HostNameFqdn() (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.host, nil
+}
 
 // AlternativeServiceName makes "A" into "A #2", and "A #2" into "A #3".
 func (f *fakeAvahi) AlternativeServiceName(name string) (string, error) {
@@ -135,7 +140,7 @@ func (f *fakeAvahi) wantCalls(t *testing.T, want ...string) {
 
 func newTestAvahi(t *testing.T) (Backend, *fakeAvahi) {
 	t.Helper()
-	f := &fakeAvahi{events: make(chan avahiEvent), commits: make(chan *fakeGroup, 32)}
+	f := &fakeAvahi{events: make(chan avahiEvent), commits: make(chan *fakeGroup, 32), host: "pi.local"}
 	b := newAvahiBackend(f)
 	t.Cleanup(func() {
 		b.Close()
@@ -363,7 +368,52 @@ func TestAvahiConnectionLost(t *testing.T) {
 	f.committed(t).send(groupEstablished)
 	wantAnnounced(t, states, "A", "pi.local")
 	close(f.events)
-	wantError(t, states, "avahi-daemon")
+	const lost = "the connection to avahi-daemon was lost: restart TCI Announcer"
+	wantError(t, states, lost)
+
+	_, later := publishAvahi(t, b, "B", 40002, "localhost")
+	wantError(t, later, lost)
+}
+
+// Avahi renames this host when another one on the network has its name.
+func TestAvahiHostRename(t *testing.T) {
+	b, f := newTestAvahi(t)
+	_, states := publishAvahi(t, b, "A", 40001, "localhost")
+	f.committed(t).send(groupEstablished)
+	wantAnnounced(t, states, "A", "pi.local")
+
+	// Running without having left that state is no news.
+	f.events <- serverRunning
+	f.events <- serverBusy
+	wantNoState(t, states)
+	f.wantCalls(t, `1 service A "" 40001`, "1 commit")
+
+	f.set(func() { f.host = "pi-2.local" })
+	f.events <- serverRunning
+	g := f.committed(t)
+	f.wantCalls(t, "1 free", `2 service A "" 40001`, "2 commit")
+	if s := next(t, states); s != (State{}) {
+		t.Errorf("state = %+v, want none while it is published again", s)
+	}
+	g.send(groupEstablished)
+	wantAnnounced(t, states, "A", "pi-2.local")
+
+	f.events <- serverRunning
+	wantNoState(t, states)
+	f.wantCalls(t)
+}
+
+func TestAvahiServerRunsWhileDown(t *testing.T) {
+	b, f := newTestAvahi(t)
+	_, states := publishAvahi(t, b, "A", 40001, "localhost")
+	f.committed(t)
+	f.events <- serverBusy
+	f.events <- daemonDown
+	wantError(t, states, "avahi-daemon is not running")
+	f.wantCalls(t, `1 service A "" 40001`, "1 commit", "1 free")
+	f.events <- serverRunning
+	wantNoState(t, states)
+	f.wantCalls(t)
 }
 
 func TestAvahiNoStateAfterClose(t *testing.T) {
@@ -373,6 +423,19 @@ func TestAvahiNoStateAfterClose(t *testing.T) {
 	p.Close()
 	g.send(groupEstablished)
 	wantNoState(t, states)
+}
+
+// Close may come before the publication's goroutine got to work.
+func TestAvahiCloseRightAfterPublish(t *testing.T) {
+	for range 200 {
+		b, _ := newTestAvahi(t)
+		publishAvahi(t, b, "A", 40001, "localhost")
+		b.Close()
+		waitDone(t, b)
+		if t.Failed() {
+			return
+		}
+	}
 }
 
 func TestAvahiClose(t *testing.T) {
