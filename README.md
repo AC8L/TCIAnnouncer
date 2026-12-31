@@ -47,7 +47,7 @@ If TCI Announcer and the program that needs it are on the same device, turn on *
 2. Run it and keep its window open. Allow it through the firewall (UDP 5353).
 3. The settings page opens at `http://127.0.0.1:8737/`. Fill in the form and click **Announce**.
 
-Nothing has been run on Windows yet. Please report what you see.
+On Windows, only the automatic tests have run (on GitHub). Nobody has started the program on a real PC yet. Please report what you see.
 
 ### Raspberry Pi and Linux
 
@@ -253,10 +253,11 @@ The one-interface rule was added late. The rows for the iOS app, the first row f
 | iOS app, screens | a separate UI test in the Simulator: add, test, edit, off and on, delete (Bonjour not checked after each step) | worked |
 | Release builds of the app | `make apple-build` | macOS and iOS Simulator built |
 | Unit file for the Pi | `systemd-analyze verify` in Debian | no errors |
+| Automatic checks on GitHub (CI) | the Go tests on Linux, Windows and macOS, `make dist`, the Avahi script, `make apple-test` and both app builds. The real Bonjour tests are switched off there, except in the Avahi script | passed |
 
 ### Not tested
 
-- Any run on Windows, including the one-interface choice there. The programs are only cross-built.
+- The program started on Windows, including the one-interface choice there. Only the Go tests ran on Windows (on GitHub), without the real Bonjour tests.
 - A real Raspberry Pi, or 32-bit ARM. The Avahi path ran in a Debian arm64 container.
 - A real iPhone or iPad (Simulator only), and an iPad layout.
 - The iOS local network permission question, and keeping announcements alive in the background.
@@ -266,7 +267,6 @@ The one-interface rule was added late. The rows for the iOS app, the first row f
 - Launch at Login and the Mac menu bar item, by hand.
 - A real change of network (Wi-Fi to Ethernet) while announcing.
 - RadioMail 2 and JS8Call-Mobile actually listing an announcement. Only the tools and test client named above were used.
-- The automatic checks on GitHub (CI). The workflow has never run.
 - Announcing a TCI server that runs on a second real machine.
 - The program opening your browser by itself.
 - A real restart of the Mac's Bonjour service (`mDNSResponder`).
