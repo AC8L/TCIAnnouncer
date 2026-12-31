@@ -26,8 +26,9 @@ type Info struct{ Protocol, Version, Device string }
 var ErrNotTCI = errors.New("something answers on this port, but it is not a TCI server")
 
 const (
-	probeTimeout    = 3 * time.Second // the whole probe
-	greetingTimeout = 2 * time.Second // reading, after the handshake
+	probeTimeout    = 3 * time.Second        // the whole probe
+	greetingTimeout = 2 * time.Second        // reading, after the handshake
+	closeTimeout    = 300 * time.Millisecond // reading on, after the close frame
 	maxFrame        = 1 << 20
 	maxResponse     = 64 << 10 // the HTTP answer to the handshake
 )
@@ -61,7 +62,11 @@ func Probe(ctx context.Context, host string, port int) (Info, error) {
 	deadline, _ := ctx.Deadline()
 	conn.SetWriteDeadline(deadline)
 	// Ending the context, for whatever reason, unblocks a pending read.
-	stop := context.AfterFunc(ctx, func() { conn.SetReadDeadline(time.Unix(1, 0)) })
+	unblocked := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		conn.SetReadDeadline(time.Unix(1, 0))
+		close(unblocked)
+	})
 	defer stop()
 
 	limit := &io.LimitedReader{R: conn, N: maxResponse}
@@ -71,12 +76,16 @@ func Probe(ctx context.Context, host string, port int) (Info, error) {
 	}
 	limit.N = math.MaxInt64
 
-	timer := time.AfterFunc(greetingTimeout, cancel)
+	// Early enough to close politely before the deadline.
+	timer := time.AfterFunc(min(greetingTimeout, time.Until(deadline)-closeTimeout), cancel)
 	defer timer.Stop()
 
 	info, isTCI := readGreeting(r)
 
-	sendClose(conn)
+	if !stop() {
+		<-unblocked // or it could undo the read deadline sayGoodbye sets
+	}
+	sayGoodbye(conn, deadline)
 	if !isTCI {
 		return Info{}, ErrNotTCI
 	}
@@ -136,10 +145,14 @@ func readGreeting(r io.Reader) (info Info, isTCI bool) {
 			name, args, _ := strings.Cut(strings.TrimSpace(command), ":")
 			switch strings.ToLower(name) {
 			case "protocol":
-				info.Protocol, info.Version, _ = strings.Cut(args, ",")
+				fields := strings.Split(args, ",")
+				info.Protocol, info.Version = strings.TrimSpace(fields[0]), ""
+				if len(fields) > 1 {
+					info.Version = strings.TrimSpace(fields[1])
+				}
 				isTCI = true
 			case "device":
-				info.Device = args
+				info.Device = strings.TrimSpace(args)
 				hasDevice = true
 			case "ready":
 				return info, isTCI
@@ -185,6 +198,21 @@ func readFrame(r io.Reader) (opcode byte, payload []byte, err error) {
 		return 0, nil, err
 	}
 	return opcode, payload, nil
+}
+
+// sayGoodbye sends the close frame and the end of the stream, then reads on for
+// a moment, not past deadline. A server is usually still sending: closing with
+// its data unread resets the connection, and the close frame may be lost.
+func sayGoodbye(conn net.Conn, deadline time.Time) {
+	sendClose(conn)
+	if tcp, ok := conn.(*net.TCPConn); ok {
+		tcp.CloseWrite()
+	}
+	if soon := time.Now().Add(closeTimeout); soon.Before(deadline) {
+		deadline = soon
+	}
+	conn.SetReadDeadline(deadline)
+	io.Copy(io.Discard, conn)
 }
 
 // sendClose sends an empty close frame, masked as a client's must be.

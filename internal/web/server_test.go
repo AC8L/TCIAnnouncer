@@ -86,6 +86,7 @@ func (f *fixture) serve(r *http.Request) *httptest.ResponseRecorder {
 // do sends a request as the page does: a body is declared as JSON.
 func (f *fixture) do(method, path, body string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	r.Host = "localhost:8737"
 	if body != "" {
 		r.Header.Set("Content-Type", "application/json")
 	}
@@ -286,8 +287,10 @@ func TestSecurity(t *testing.T) {
 			f.errorBody(f.serve(post(ct, local, "", entryA)), 415)
 		}
 		put := httptest.NewRequest("PUT", "/api/announcements/x", strings.NewReader(entryA))
+		put.Host = local
 		f.errorBody(f.serve(put), 415)
 		probe := httptest.NewRequest("POST", "/api/probe", strings.NewReader(`{}`))
+		probe.Host = local
 		f.errorBody(f.serve(probe), 415)
 		f.expect(f.serve(post("application/json; charset=utf-8", local, "", entryA)), 201, "")
 	})
@@ -309,15 +312,78 @@ func TestSecurity(t *testing.T) {
 			for _, host := range []string{"evil.example:8737", "evil.example", "pi.local:8737"} {
 				f.errorBody(f.serve(get(path, host)), 403)
 			}
-			for _, host := range []string{"localhost:8737", local, "[::1]:8737", "localhost", "[::1]"} {
+			for _, host := range []string{"localhost:8737", local, "[::1]:8737", "localhost", "[::1]", "127.0.0.2:8737"} {
 				f.expect(f.serve(get(path, host)), 200, "")
 			}
 		}
 	})
 
+	// A name of the attacker's that leads to this machine (DNS rebinding) passes
+	// the Origin check, so only names that can be nobody else's are taken.
 	t.Run("listening to the network", func(t *testing.T) {
-		f := newFixture(t, nil)
-		f.expect(f.serve(get("/api/state", "pi.local:8737")), 200, "")
+		f := newFixture(t, func(o *Options) { o.Hostname, o.ListenHost = "Pi.lan", "radio.example" })
+		for _, host := range []string{"192.168.1.5:8737", "192.168.1.5", "[fd00::5]:8737", "[fd00::5]", local,
+			"localhost:8737", "pi:8737", "PI.local:8737", "pi.lan:8737", "radio.example:8737"} {
+			f.expect(f.serve(get("/api/state", host)), 200, "")
+		}
+		for _, host := range []string{"evil.example:8737", "evil.example", "pi.evil.example:8737", "pi.local.evil.example", ".local", ""} {
+			if got := f.errorBody(f.serve(get("/api/state", host)), 403); !strings.Contains(got.Error, "Pi.local") {
+				t.Errorf("%q: the refusal %q does not say what to open", host, got.Error)
+			}
+			r := post("application/json", host, "http://"+host, entryA)
+			f.errorBody(f.serve(r), 403)
+		}
+	})
+
+	t.Run("no host name", func(t *testing.T) {
+		f := newFixture(t, func(o *Options) { o.Hostname = "" })
+		for _, host := range []string{"", ".local", ":8737", "evil.example"} {
+			f.errorBody(f.serve(get("/api/state", host)), 403)
+		}
+		f.expect(f.serve(get("/api/state", "192.168.1.5:8737")), 200, "")
+	})
+
+	// "--listen myname:8737" where myname leads to loopback: its own address works.
+	t.Run("listen name on loopback", func(t *testing.T) {
+		f := newFixture(t, func(o *Options) { o.LoopbackOnly, o.ListenHost = true, "myname" })
+		f.expect(f.serve(get("/", "myname:8737")), 200, "")
+		f.errorBody(f.serve(get("/", "192.168.1.5:8737")), 403)
+	})
+
+	t.Run("other sites", func(t *testing.T) {
+		detected := false
+		f := newFixture(t, func(o *Options) {
+			o.Detect = func(context.Context) []tciprobe.Found { detected = true; return nil }
+		})
+		from := func(site, path string) *http.Request {
+			r := get(path, local)
+			r.Header.Set("Sec-Fetch-Site", site)
+			return r
+		}
+		f.errorBody(f.serve(from("cross-site", "/api/detect")), 403)
+		if detected {
+			t.Error("a request from another site started a detection")
+		}
+		for _, site := range []string{"same-origin", "none"} {
+			f.expect(f.serve(from(site, "/api/detect")), 200, "")
+		}
+		f.expect(f.serve(from("cross-site", "/")), 200, "") // a link to the page
+	})
+
+	t.Run("headers", func(t *testing.T) {
+		f := newFixture(t, func(o *Options) { o.LoopbackOnly = true })
+		for _, r := range []*http.Request{get("/", local), get("/app.js", local), get("/api/state", local), get("/", "evil.example")} {
+			h := f.serve(r).Header()
+			for name, want := range map[string]string{
+				"X-Frame-Options":         "DENY",
+				"X-Content-Type-Options":  "nosniff",
+				"Content-Security-Policy": "frame-ancestors 'none'",
+			} {
+				if got := h.Get(name); !strings.Contains(got, want) {
+					t.Errorf("%s%s: %s is %q, want %q", r.Host, r.URL, name, got, want)
+				}
+			}
+		}
 	})
 
 	t.Run("large body", func(t *testing.T) {

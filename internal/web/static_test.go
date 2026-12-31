@@ -1,6 +1,7 @@
 package web
 
 import (
+	"mime"
 	"net/http"
 	"strings"
 	"testing"
@@ -10,18 +11,25 @@ import (
 // on, its script and style arrive with the right types, and nothing comes from
 // elsewhere (a Pi on a LAN with no internet).
 func TestPage(t *testing.T) {
+	// Windows takes the types from its registry, where any program may have
+	// changed them. A browser refuses a script with the wrong one.
+	for _, ext := range []string{".html", ".js", ".css"} {
+		was := mime.TypeByExtension(ext)
+		mime.AddExtensionType(ext, "application/x-wrong")
+		t.Cleanup(func() { mime.AddExtensionType(ext, was) })
+	}
 	f := newFixture(t, nil)
 	all := ""
 	for _, file := range []struct{ path, contentType string }{
-		{"/", "text/html"},
-		{"/app.js", "javascript"}, // text/ or application/, as the system has it
-		{"/style.css", "text/css"},
+		{"/", "text/html; charset=utf-8"},
+		{"/app.js", "text/javascript; charset=utf-8"},
+		{"/style.css", "text/css; charset=utf-8"},
 	} {
 		w := f.do("GET", file.path, "")
 		if w.Code != http.StatusOK {
 			t.Fatalf("GET %s: status %d", file.path, w.Code)
 		}
-		if got := w.Header().Get("Content-Type"); !strings.Contains(got, file.contentType) {
+		if got := w.Header().Get("Content-Type"); got != file.contentType {
 			t.Errorf("GET %s: content type %q, want %q", file.path, got, file.contentType)
 		}
 		body := w.Body.String()

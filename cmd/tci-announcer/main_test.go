@@ -133,29 +133,39 @@ func TestListenInUse(t *testing.T) {
 	}
 }
 
-func TestListenAddress(t *testing.T) {
-	for _, c := range []struct {
-		listen   string
-		loopback bool
-		url      string
-	}{
-		{"127.0.0.1:8737", true, "http://127.0.0.1:9/"},
-		{"localhost:8737", true, "http://localhost:9/"},
-		{"[::1]:8737", true, "http://[::1]:9/"},
-		{"0.0.0.0:8737", false, "http://pi:9/"},
-		{"[::]:8737", false, "http://pi:9/"},
-		{":8737", false, "http://pi:9/"},
-		{"192.168.1.5:8737", false, "http://192.168.1.5:9/"},
+func TestPageURL(t *testing.T) {
+	for _, c := range []struct{ host, hostname, want string }{
+		{"127.0.0.1", "pi", "http://127.0.0.1:9/"},
+		{"127.0.0.2", "pi", "http://127.0.0.2:9/"},
+		{"localhost", "pi", "http://localhost:9/"},
+		{"::1", "pi", "http://[::1]:9/"},
+		{"192.168.1.5", "pi", "http://192.168.1.5:9/"},
+		{"0.0.0.0", "pi", "http://pi.local:9/"},
+		{"::", "pi.lan", "http://pi.local:9/"},
+		{"", "Mac.local", "http://Mac.local:9/"},
+		{"0.0.0.0", "", "http://localhost:9/"},
 	} {
-		host, _, err := net.SplitHostPort(c.listen)
-		if err != nil {
-			t.Fatal(err)
+		if got := pageURL(c.host, c.hostname, 9); got != c.want {
+			t.Errorf("pageURL(%q, %q) = %s, want %s", c.host, c.hostname, got, c.want)
 		}
-		if got := isLoopback(host); got != c.loopback {
-			t.Errorf("%s: loopback %v", c.listen, got)
+	}
+}
+
+// Where the listener really is decides, not how the flag was written.
+func TestIsLoopback(t *testing.T) {
+	for ip, want := range map[string]bool{
+		"127.0.0.1": true, "127.0.0.2": true, "::1": true,
+		"0.0.0.0": false, "::": false, "192.168.1.5": false,
+	} {
+		if got := isLoopback(&net.TCPAddr{IP: net.ParseIP(ip), Port: 8737}); got != want {
+			t.Errorf("isLoopback(%s) = %v, want %v", ip, got, want)
 		}
-		if got := pageURL(host, "pi", 9); got != c.url {
-			t.Errorf("%s: URL %s, want %s", c.listen, got, c.url)
-		}
+	}
+}
+
+func TestServerTimeouts(t *testing.T) {
+	s := newServer(nil, io.Discard)
+	if s.ReadHeaderTimeout <= 0 || s.ReadTimeout <= 0 || s.IdleTimeout <= 0 {
+		t.Errorf("timeouts: header %v, read %v, idle %v; all must be set", s.ReadHeaderTimeout, s.ReadTimeout, s.IdleTimeout)
 	}
 }

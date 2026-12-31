@@ -13,6 +13,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -38,7 +39,8 @@ type Options struct {
 	Version      string
 	Backend      string // announce backend name, for display
 	Hostname     string // os.Hostname()
-	LoopbackOnly bool   // the listener is bound to loopback only: enforce the Host check
+	LoopbackOnly bool   // the listener is bound to loopback only
+	ListenHost   string // the host given to --listen, "" for none
 	// Seams for tests; nil means the real ones.
 	Detect func(ctx context.Context) []tciprobe.Found
 	Probe  func(ctx context.Context, host string, port int) (tciprobe.Info, error)
@@ -66,6 +68,14 @@ func New(store *config.Store, mgr *announce.Manager, opt Options) *Server {
 	return &Server{store: store, mgr: mgr, opt: opt}
 }
 
+// contentTypes are the types of the embedded files. Left to itself, the file
+// server asks the system, and on Windows any program may have changed them.
+var contentTypes = map[string]string{
+	"/":          "text/html; charset=utf-8",
+	"/app.js":    "text/javascript; charset=utf-8",
+	"/style.css": "text/css; charset=utf-8",
+}
+
 // Handler returns the handler for the whole site.
 func (s *Server) Handler() http.Handler {
 	files, err := fs.Sub(static, "static")
@@ -73,7 +83,13 @@ func (s *Server) Handler() http.Handler {
 		panic(err) // the directory is embedded above
 	}
 	mux := http.NewServeMux()
-	mux.Handle("/", http.FileServerFS(files))
+	pages := http.FileServerFS(files)
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if t := contentTypes[r.URL.Path]; t != "" {
+			w.Header().Set("Content-Type", t)
+		}
+		pages.ServeHTTP(w, r)
+	})
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "there is no such address in this program")
 	})
@@ -86,12 +102,26 @@ func (s *Server) Handler() http.Handler {
 	return s.guard(mux)
 }
 
+// The page needs its own files, the empty data: icon and the API, nothing else.
+const contentSecurityPolicy = "default-src 'self'; img-src 'self' data:; object-src 'none'; " +
+	"base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+
 // guard refuses requests that another web site could make a browser send.
 func (s *Server) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.opt.LoopbackOnly && !isLoopbackHost(r.Host) {
-			// A name that resolves to 127.0.0.1 only for the attacker (DNS rebinding).
-			writeError(w, http.StatusForbidden, "open this page as http://localhost or http://127.0.0.1")
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Content-Security-Policy", contentSecurityPolicy)
+
+		if !s.allowedHost(r.Host) {
+			writeError(w, http.StatusForbidden, s.hostAdvice())
+			return
+		}
+		// A page elsewhere can send a GET that carries no Origin, and looking for
+		// servers is not without effect.
+		if r.Header.Get("Sec-Fetch-Site") == "cross-site" && strings.HasPrefix(r.URL.Path, "/api/") {
+			writeError(w, http.StatusForbidden, "requests from other web sites are refused")
 			return
 		}
 		if origin := r.Header.Get("Origin"); origin != "" {
@@ -111,13 +141,41 @@ func (s *Server) guard(next http.Handler) http.Handler {
 	})
 }
 
-// isLoopbackHost reports whether a Host header names this machine's loopback.
-func isLoopbackHost(hostport string) bool {
+// allowedHost reports whether a Host header can only mean this program. Another
+// web site can have a name of its own lead here (DNS rebinding); to the browser
+// this program is then that site, and the Origin check lets it through. It
+// cannot do that with an IP address or with one of this machine's own names.
+func (s *Server) allowedHost(hostport string) bool {
 	host, _, err := net.SplitHostPort(hostport)
 	if err != nil { // no port
 		host = strings.TrimSuffix(strings.TrimPrefix(hostport, "["), "]")
 	}
-	return strings.EqualFold(host, "localhost") || host == "127.0.0.1" || host == "::1"
+	if host == "" {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") || strings.EqualFold(host, s.opt.ListenHost) {
+		return true
+	}
+	ip, err := netip.ParseAddr(host)
+	isIP := err == nil
+	if s.opt.LoopbackOnly {
+		return isIP && ip.IsLoopback()
+	}
+	short := target.ShortHostname(s.opt.Hostname)
+	return isIP || short != "" && (strings.EqualFold(host, short) ||
+		strings.EqualFold(host, short+".local") || strings.EqualFold(host, s.opt.Hostname))
+}
+
+// hostAdvice says how to open the page when allowedHost refused.
+func (s *Server) hostAdvice() string {
+	if s.opt.LoopbackOnly {
+		return "open this page as http://localhost or http://127.0.0.1"
+	}
+	advice := "open this page by this computer's IP address"
+	if short := target.ShortHostname(s.opt.Hostname); short != "" {
+		advice += " or by its name " + short + ".local"
+	}
+	return advice
 }
 
 type stateEntry struct {

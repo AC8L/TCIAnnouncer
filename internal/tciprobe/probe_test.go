@@ -1,8 +1,11 @@
 package tciprobe
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"io"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -128,6 +131,89 @@ func TestProbeSendsNoTCICommand(t *testing.T) {
 	if len(got) != 6 || got[0] != 0x88 || got[1] != 0x80 {
 		t.Errorf("client sent % x after the handshake, want one masked close frame", got)
 	}
+}
+
+// The TCI server is usually still sending when the probe has what it wants.
+// Closing at once would reset the connection, and the close frame could be lost.
+func TestProbeClosesPolitely(t *testing.T) {
+	type outcome struct {
+		sent []byte
+		err  error
+	}
+	got := make(chan outcome, 1)
+	f := startFake(t, func(conn net.Conn, r *bufio.Reader) {
+		if !upgrade(conn, r) {
+			return
+		}
+		conn.Write(frame(0x81, "protocol:X,1;device:Y;ready;"))
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for {
+				if _, err := conn.Write(frame(0x81, "vfo:0,0,"+strings.Repeat("7", 4000)+";")); err != nil {
+					return
+				}
+				time.Sleep(time.Millisecond)
+			}
+		}()
+		time.Sleep(50 * time.Millisecond) // a server that is slow to read
+		sent, err := io.ReadAll(r)
+		got <- outcome{sent, err}
+		conn.Close()
+		<-done
+	})
+	start := time.Now()
+	if _, err := Probe(context.Background(), "127.0.0.1", f.port); err != nil {
+		t.Fatalf("Probe: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Errorf("took %v, want under 1 s", elapsed)
+	}
+	o := <-got
+	if o.err != nil {
+		t.Errorf("the server's read ended with %v, want EOF", o.err)
+	}
+	if len(o.sent) != 6 || o.sent[0] != 0x88 || o.sent[1] != 0x80 {
+		t.Errorf("the server received % x, want one whole close frame", o.sent)
+	}
+}
+
+// Also with the short limit detection uses, and a greeting that does not end.
+func TestProbeLeavesTimeToClose(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
+	defer cancel()
+	got := make(chan error, 1)
+	f := startFake(t, func(conn net.Conn, r *bufio.Reader) {
+		if !upgrade(conn, r) {
+			return
+		}
+		conn.Write(frame(0x81, "protocol:X,1;"))
+		go func() {
+			for {
+				if _, err := conn.Write(frame(0x81, "vfo:0,0,7;")); err != nil {
+					return
+				}
+			}
+		}()
+		_, err := io.ReadAll(r)
+		got <- err
+		conn.Close()
+	})
+	start := time.Now()
+	if _, err := Probe(ctx, "127.0.0.1", f.port); err != nil {
+		t.Fatalf("Probe: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 900*time.Millisecond {
+		t.Errorf("took %v, want at most the 800 ms given", elapsed)
+	}
+	if err := <-got; err != nil {
+		t.Errorf("the server's read ended with %v, want EOF", err)
+	}
+}
+
+func TestProbeTrimsValues(t *testing.T) {
+	wantInfo(t, greeting("protocol: ExpertSDR3 , 1.9 ,extra;device: SunSDR2 DX ;"),
+		Info{Protocol: "ExpertSDR3", Version: "1.9", Device: "SunSDR2 DX"})
 }
 
 func TestProbeHonoursContext(t *testing.T) {

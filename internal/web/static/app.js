@@ -16,7 +16,9 @@ const addedHere = new Set(); // ports of this computer added from this page
 
 // call sends one request. It throws when the program does not answer.
 async function call(method, path, body) {
-  const options = { method, signal: AbortSignal.timeout(10000) };
+  const options = { method };
+  // Safari before 16 does not have it: there a request has no time limit.
+  if (AbortSignal.timeout) options.signal = AbortSignal.timeout(10000);
   if (body) {
     options.headers = { "Content-Type": "application/json" };
     options.body = JSON.stringify(body);
@@ -356,7 +358,8 @@ async function test() {
     setText(result, sentence(found.error));
     return;
   }
-  setText(result, `TCI server found: ${found.device} (${found.protocol} ${found.version})`);
+  const what = `(${found.protocol} ${found.version})`;
+  setText(result, found.device ? `TCI server found: ${found.device} ${what}` : `Found a TCI server ${what}`);
   if (!fields.name.value) {
     fields.name.value = found.suggestedName;
     if (!editing) typed.add("name"); // a late detection must leave it
@@ -386,7 +389,7 @@ async function detect() {
   }
 
   setText($("detected-found"),
-    `Found ${server.device} on this computer (TCI on port ${server.port}).`);
+    `Found ${server.device || "a TCI server"} on this computer (TCI on port ${server.port}).`);
   if (server.loopbackOnly) {
     setText($("detected-warning"),
       "It only listens on this computer's loopback address, so other programs cannot reach it " +

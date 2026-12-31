@@ -15,12 +15,12 @@ import (
 	"os/signal"
 	"runtime"
 	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
 	"github.com/AC8L/TCIAnnouncer/internal/announce"
 	"github.com/AC8L/TCIAnnouncer/internal/config"
+	"github.com/AC8L/TCIAnnouncer/internal/target"
 	"github.com/AC8L/TCIAnnouncer/internal/web"
 )
 
@@ -100,16 +100,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		hostname = "" // only used in suggested names and the printed address
 	}
-	server := &http.Server{
-		Handler: web.New(store, mgr, web.Options{
-			Version:      version,
-			Backend:      backend.Name(),
-			Hostname:     hostname,
-			LoopbackOnly: isLoopback(host),
-		}).Handler(),
-		ReadHeaderTimeout: 10 * time.Second,
-		ErrorLog:          log.New(stderr, "tci-announcer: ", 0),
-	}
+	server := newServer(web.New(store, mgr, web.Options{
+		Version:      version,
+		Backend:      backend.Name(),
+		Hostname:     hostname,
+		LoopbackOnly: isLoopback(ln.Addr()),
+		ListenHost:   host,
+	}).Handler(), stderr)
 	served := make(chan error, 1)
 	go func() { served <- server.Serve(ln) }()
 
@@ -146,19 +143,31 @@ func addressInUse(err error) bool {
 		runtime.GOOS == "windows" && errors.Is(err, windowsAddressInUse)
 }
 
-// isLoopback reports whether listening on host reaches this machine only.
-func isLoopback(host string) bool {
-	ip := net.ParseIP(host)
-	return strings.EqualFold(host, "localhost") || ip != nil && ip.IsLoopback()
+// newServer returns the server of the settings page. The timeouts keep idle or
+// stalled clients from holding connections for ever.
+func newServer(handler http.Handler, stderr io.Writer) *http.Server {
+	return &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       15 * time.Second, // longer than any request takes: when it ends, so does the request
+		IdleTimeout:       2 * time.Minute,
+		ErrorLog:          log.New(stderr, "tci-announcer: ", 0),
+	}
+}
+
+// isLoopback reports whether listening on addr reaches this machine only.
+func isLoopback(addr net.Addr) bool {
+	tcp, ok := addr.(*net.TCPAddr)
+	return ok && tcp.IP.IsLoopback()
 }
 
 // pageURL is the address to open. Listening on every address, this machine's
 // name is the one that also works from another device.
 func pageURL(host, hostname string, port int) string {
 	if ip := net.ParseIP(host); host == "" || ip != nil && ip.IsUnspecified() {
-		host = hostname
-		if host == "" {
-			host = "localhost"
+		host = "localhost"
+		if short := target.ShortHostname(hostname); short != "" {
+			host = short + ".local"
 		}
 	}
 	return "http://" + net.JoinHostPort(host, strconv.Itoa(port)) + "/"

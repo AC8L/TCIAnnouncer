@@ -167,14 +167,17 @@ SmartSDR for Mac on `127.0.0.1:40001`: a WebSocket server; right after the
 
 - Connect by TCP, do a WebSocket client handshake for `/`, require `101`.
 - Read text messages. Split on `;`. The command name (before `:`) compares
-  without case. Take `protocol:<name>,<version>` and `device:<name>`.
+  without case. Take `protocol:<name>,<version>` and `device:<name>`, each
+  value trimmed; anything after a second comma is not part of the version.
 - Stop as soon as both are known, at a `ready` command, at a close frame, or
   2 seconds after the handshake; the whole probe never exceeds 3 seconds.
 - **It is a TCI server exactly when a `protocol` command was seen.** `device`
   may stay empty. Anything else is "not a TCI server": no `101`, an HTTP
   page, a port that accepts and says nothing, a frame over 1 MiB.
 - The probe sends nothing but the handshake and a close frame. Never a TCI
-  command: a probe must not change the radio.
+  command: a probe must not change the radio. After the close frame it reads
+  on for up to 0.3 s, within the 3 seconds, and drops what it reads, so that a
+  server that is still sending does not get a TCP reset.
 - Probes run only on demand (the app starts, the user asks). Never on a
   timer: every probe is a client connection the TCI server sees.
 
@@ -240,9 +243,15 @@ and §4 are the contract that keeps the two alike.
   IP; a collision takes `GetAlternativeServiceName` and tries again (at most
   10 times); when avahi-daemon restarts, everything is published again.
 - **Web UI security:** the default listen address is loopback. Requests with
-  an `Origin` whose host is not the request's `Host` are refused (403).
-  While listening on loopback only, a `Host` that is not `localhost`,
-  `127.0.0.1` or `[::1]` is refused (DNS rebinding). `POST` / `PUT` need
+  an `Origin` whose host is not the request's `Host` are refused (403), and so
+  is an API request with `Sec-Fetch-Site: cross-site`. The `Host` is always
+  checked (DNS rebinding). While listening on loopback only (the address
+  really listened on decides), it must be `localhost` or a loopback IP.
+  Otherwise it must be an IP address, `localhost`, or this machine's name:
+  the host name as the system gives it, its first part, or that with `.local`.
+  The host given to `--listen` is accepted in both cases. Every answer forbids
+  framing (`X-Frame-Options`, `Content-Security-Policy`), content from
+  elsewhere and content-type guessing. `POST` / `PUT` need
   `Content-Type: application/json`. Bodies over 64 KiB are refused. There is
   no login: `--listen 0.0.0.0:8737` (a headless Pi) opens the page to the
   LAN, and the README says so.
