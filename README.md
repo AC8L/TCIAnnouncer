@@ -11,6 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/AC8L/TCIAnnouncer/actions/workflows/ci.yml"><img src="https://github.com/AC8L/TCIAnnouncer/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/AC8L/TCIAnnouncer/releases"><img src="https://img.shields.io/github/v/release/AC8L/TCIAnnouncer?label=release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
   <img src="https://img.shields.io/badge/runs%20on-macOS%20%C2%B7%20iOS%20%C2%B7%20Windows%20%C2%B7%20Linux%20%C2%B7%20Raspberry%20Pi-555" alt="Runs on macOS, iOS, Windows, Linux and Raspberry Pi">
   <img src="https://img.shields.io/badge/Bonjour-__tci.__tcp-0f4a78" alt="Bonjour service type _tci._tcp">
@@ -53,7 +54,7 @@ It only announces. It never carries TCI traffic: your program connects straight 
 
 The announcer does not have to run on the same machine as the TCI server. Both must be reachable on your local network.
 
-There are no ready-made downloads and no signed release yet. You build it yourself from this source.
+For Windows, Linux and the Raspberry Pi, download the program from the [Releases page](https://github.com/AC8L/TCIAnnouncer/releases/latest). Each download is an archive with the program in a folder. The Mac and iOS app is not there: you build it yourself with Xcode. Nothing is signed.
 
 ## Quick start
 
@@ -79,16 +80,16 @@ If TCI Announcer and the program that needs it are on the same device, turn on *
 
 ### Windows
 
-1. On a Mac or Linux machine with Go, run `make dist`. Copy `dist/tci-announcer-windows-amd64.exe` (or `-arm64.exe`) to the PC.
-2. Run it and keep its window open. Allow it through the firewall (UDP 5353).
+1. From the [Releases page](https://github.com/AC8L/TCIAnnouncer/releases/latest), download the `windows-amd64` zip (most PCs) or the `windows-arm64` zip (ARM PCs). Unpack it.
+2. Run `tci-announcer.exe` and keep its window open. The program is not signed, so Windows may warn that the publisher is unknown. Allow it through the firewall (UDP 5353).
 3. The settings page opens at `http://127.0.0.1:8737/`. Fill in the form and click **Announce**.
 
 On Windows, only the automatic tests have run (on GitHub). Nobody has started the program on a real PC yet. Please report what you see.
 
 ### Raspberry Pi and Linux
 
-1. Run `make dist`. Use `tci-announcer-linux-armv6` (any Raspberry Pi), `-arm64` (64-bit ARM) or `-amd64` (PC).
-2. Run the program. On a desktop the settings page opens by itself. If not, open `http://127.0.0.1:8737/`.
+1. From the [Releases page](https://github.com/AC8L/TCIAnnouncer/releases/latest), download the archive for your machine: `linux-armv6` (any Raspberry Pi), `linux-arm64` (64-bit ARM) or `linux-amd64` (PC). Unpack it with `tar xzf` and the file's name.
+2. In the unpacked folder, run `./tci-announcer`. On a desktop the settings page opens by itself. If not, open `http://127.0.0.1:8737/`.
 3. Fill in the form and click **Announce**.
 
 For a Pi with no screen, see [Raspberry Pi as a service](#raspberry-pi-as-a-service).
@@ -129,16 +130,18 @@ On Linux and the Pi, **Test** cannot look up `.local` names. With Avahi running,
 
 This runs the announcer at every boot. These commands have **not** been run on a real Pi. The unit file passed `systemd-analyze verify` in a Debian container and was never started under systemd.
 
-On the machine where you ran `make dist`:
+Download the `linux-armv6` archive from the [Releases page](https://github.com/AC8L/TCIAnnouncer/releases/latest). It holds the program and the unit file. Copy it to the Pi:
 
 ```sh
-scp dist/tci-announcer-linux-armv6 packaging/linux/tci-announcer.service USER@PI-NAME.local:
+scp tci-announcer-*-linux-armv6.tar.gz USER@PI-NAME.local:
 ```
 
 On the Pi:
 
 ```sh
-sudo install -m 755 tci-announcer-linux-armv6 /usr/local/bin/tci-announcer
+tar xzf tci-announcer-*-linux-armv6.tar.gz
+cd tci-announcer-*-linux-armv6
+sudo install -m 755 tci-announcer /usr/local/bin/tci-announcer
 sudo cp tci-announcer.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now tci-announcer
@@ -250,6 +253,8 @@ Settings file, unless you give `--config`:
 
 ## Building from source
 
+You need this only for the Mac and iOS app, or to change the program. The programs on the Releases page are the ones `make dist` builds.
+
 You need Go 1.27.4 or newer. For the app you need Xcode (tested with 27.3).
 
 | Command | Result |
@@ -290,11 +295,13 @@ The one-interface rule was added late. The rows for the iOS app, the first row f
 | Release builds of the app | `make apple-build` | macOS and iOS Simulator built |
 | Unit file for the Pi | `systemd-analyze verify` in Debian | no errors |
 | Automatic checks on GitHub (CI) | the Go tests on Linux, Windows and macOS, `make dist`, the Avahi script, `make apple-test` and both app builds. The real Bonjour tests are switched off there, except in the Avahi script | passed |
+| Downloads of release 0.1.0 | downloaded from the Releases page and compared with `SHA256SUMS`. Before upload: the Apple silicon Mac program asked for its version; the three Linux programs started in Debian containers (the `armv6` one in an ARMv7 container) | checksums matched; version 0.1.0; each Linux program printed its settings page address. The page was not opened there |
 
 ### Not tested
 
 - The program started on Windows, including the one-interface choice there. Only the Go tests ran on Windows (on GitHub), without the real Bonjour tests.
-- A real Raspberry Pi, or 32-bit ARM. The Avahi path ran in a Debian arm64 container.
+- The Windows programs and the Intel Mac program from the release: they were built and never run. A Mac program opened after a download: macOS may block it, because it is not signed.
+- A real Raspberry Pi. The Avahi path ran in a Debian arm64 container. The 32-bit ARM program was only started, in a container.
 - A real iPhone or iPad (Simulator only), and an iPad layout.
 - The iOS local network permission question, and keeping announcements alive in the background.
 - The Mac app's window operated by hand (add, edit, switch, delete). The **Delete** button in the edit window, on any system: it was only built.
