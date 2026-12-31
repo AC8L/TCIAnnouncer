@@ -39,6 +39,7 @@ type builtinDeps struct {
 	resolve       func(ctx context.Context, host string) ([]netip.Addr, error)
 	ifaceSig      func() string // changes when the interface addresses change
 	hostname      func() string
+	interval      time.Duration // between ticks; 0: tickEvery
 }
 
 type builtin struct {
@@ -58,8 +59,11 @@ type builtinPub struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	mu      sync.Mutex // guards what follows; held while resolving and registering
+	// mu guards what follows. It is held while registering, never during a
+	// lookup, and no other publication's mu is taken while it is held.
+	mu      sync.Mutex
 	started bool
+	busy    bool // an attempt is under way
 	closed  bool
 	server  shutdowner // nil: not registered
 	ip      netip.Addr // the address in the proxy record
@@ -81,9 +85,13 @@ func NewBuiltin() Backend {
 
 func newBuiltin(d builtinDeps) *builtin {
 	b := &builtin{d: d, stop: make(chan struct{}), done: make(chan struct{})}
+	every := d.interval
+	if every == 0 {
+		every = tickEvery
+	}
 	go func() {
 		defer close(b.done)
-		t := time.NewTicker(tickEvery)
+		t := time.NewTicker(every)
 		defer t.Stop()
 		for {
 			select {
@@ -116,12 +124,17 @@ func (b *builtin) Publish(svc Service, onState func(State)) (Publication, error)
 
 // run registers the service, then hands over its states until it is closed.
 func (p *builtinPub) run(onState func(State)) {
+	sig := p.b.d.ifaceSig()
 	p.mu.Lock()
-	if !p.closed {
+	first := !p.closed
+	if first {
 		p.started = true
-		p.attempt(p.b.d.ifaceSig(), true)
+		p.begin(sig)
 	}
 	p.mu.Unlock()
+	if first {
+		p.attempt(sig, true)
+	}
 
 	for {
 		select {
@@ -148,51 +161,94 @@ func (b *builtin) list() []*builtinPub {
 }
 
 func (p *builtinPub) tick(sig string) {
+	if due, always := p.due(sig); due {
+		p.attempt(sig, always)
+	}
+}
+
+// due counts a tick and says whether it is time for an attempt, and whether
+// that attempt has to register even if the address is unchanged.
+func (p *builtinPub) due(sig string) (due, always bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.closed || !p.started {
-		return
+	if !p.started || p.busy || p.closed || p.ctx.Err() != nil {
+		return false, false
 	}
 	p.ticks++
 	timer := retryTicks
 	if p.server != nil {
 		timer = reresolveTicks
 	}
-	switch {
-	case sig != p.sig:
-		p.attempt(sig, true)
-	case p.svc.Target.Kind == target.Hostname && p.ticks >= timer:
-		p.attempt(sig, false)
+	always = sig != p.sig
+	if due = always || p.svc.Target.Kind == target.Hostname && p.ticks >= timer; due {
+		p.begin(sig)
 	}
+	return due, always
 }
 
-// attempt brings the registration up to date: it finds the address to publish
-// and registers. Without always, a registration that already has that address
-// is left alone. p.mu is held.
+// begin marks the start of an attempt. p.mu is held.
+func (p *builtinPub) begin(sig string) {
+	p.busy, p.sig, p.ticks = true, sig, 0
+}
+
+// attempt brings the registration up to date after begin: it finds the address
+// to publish and registers. Without always, a registration that already has
+// that address is left alone. p.mu is not held: a lookup takes seconds.
 func (p *builtinPub) attempt(sig string, always bool) {
-	p.sig, p.ticks = sig, 0
-	var ip netip.Addr
-	switch p.svc.Target.Kind {
-	case target.IP:
-		ip = p.svc.Target.IP
-	case target.Hostname:
-		var err error
-		if ip, err = p.resolve(); err != nil {
-			p.withdraw()
-			p.report(State{Err: err})
-			return
-		}
+	ip := p.svc.Target.IP
+	var err error
+	if p.svc.Target.Kind == target.Hostname {
+		ip, err = p.resolve()
 	}
-	if !always && p.server != nil && ip == p.ip {
-		return
+	p.b.resend(p.apply(ip, err, always))
+}
+
+// apply ends an attempt with what the lookup found. It returns the SRV target
+// this publication has withdrawn and not registered again, or "".
+func (p *builtinPub) apply(ip netip.Addr, err error, always bool) (gone string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.busy = false
+	switch {
+	case p.closed || p.ctx.Err() != nil: // closing: the lookup was cut short
+		return ""
+	case err != nil:
+		gone = p.withdraw()
+		p.report(State{Err: err})
+		return gone
+	case !always && p.server != nil && ip == p.ip:
+		return ""
 	}
 	p.ip = ip
-	p.register()
+	return p.register()
 }
 
-// register (re-)registers the service with the address p.ip. p.mu is held.
-func (p *builtinPub) register() {
-	p.withdraw()
+// resend registers again every publication that uses the SRV target host. A
+// goodbye withdraws the address record along with the service, so it has to
+// follow every withdrawal of a target that others may share. No mu is held.
+func (b *builtin) resend(host string) {
+	for gone := []string{host}; len(gone) > 0; gone = gone[1:] {
+		if gone[0] == "" {
+			continue
+		}
+		for _, q := range b.list() {
+			q.mu.Lock()
+			if !q.closed && q.server != nil && q.host == gone[0] {
+				// q's own PTR and SRV vanish from clients for about a second.
+				// That is known: the library can only send an address with a
+				// new registration, and registering before the old goodbye
+				// would let that goodbye withdraw the service and address again.
+				gone = append(gone, q.register())
+			}
+			q.mu.Unlock()
+		}
+	}
+}
+
+// register (re-)registers the service with the address p.ip. Like apply, it
+// returns the SRV target that is gone, or "". p.mu is held.
+func (p *builtinPub) register() (gone string) {
+	old := p.withdraw()
 	var server shutdowner
 	var host string
 	var err error
@@ -206,18 +262,25 @@ func (p *builtinPub) register() {
 	}
 	if err != nil {
 		p.report(State{Err: fmt.Errorf("cannot announce on this network, check that this computer is connected: %w", err)})
-		return
+		return old
 	}
 	p.server, p.host = server, host
 	p.report(State{Announced: true, Instance: p.svc.Instance, HostTarget: host})
+	if old == host {
+		return "" // the new registration announces the address again
+	}
+	return old
 }
 
-// withdraw shuts the registration down, if there is one. p.mu is held.
-func (p *builtinPub) withdraw() {
-	if p.server != nil {
-		p.server.Shutdown()
-		p.server = nil
+// withdraw shuts the registration down, if there is one, and returns its SRV
+// target, or "". p.mu is held.
+func (p *builtinPub) withdraw() (host string) {
+	if p.server == nil {
+		return ""
 	}
+	p.server.Shutdown()
+	p.server = nil
+	return p.host
 }
 
 // resolve returns the address to publish for a host name: its first IPv4
@@ -265,17 +328,7 @@ func (p *builtinPub) Close() error {
 	b.pubs = slices.DeleteFunc(b.pubs, func(q *builtinPub) bool { return q == p })
 	b.mu.Unlock()
 
-	// The goodbye withdrew the address record too. Where another announcement
-	// uses the same record, send that announcement again.
-	if host != "" {
-		for _, q := range b.list() {
-			q.mu.Lock()
-			if !q.closed && q.server != nil && q.host == host {
-				q.register()
-			}
-			q.mu.Unlock()
-		}
-	}
+	b.resend(host)
 	return nil
 }
 
@@ -286,11 +339,7 @@ func (p *builtinPub) shut() (host string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.closed = true
-	if p.server != nil {
-		host = p.host
-		p.withdraw()
-	}
-	return host
+	return p.withdraw()
 }
 
 // Close withdraws every service and stops the ticker.
@@ -301,6 +350,10 @@ func (b *builtin) Close() error {
 	b.mu.Unlock()
 	if closed {
 		return nil
+	}
+	// First, so that a tick under way does not sit out its lookups.
+	for _, p := range pubs {
+		p.cancel()
 	}
 	close(b.stop)
 	<-b.done

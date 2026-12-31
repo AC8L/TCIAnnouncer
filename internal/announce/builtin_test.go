@@ -23,6 +23,12 @@ type fakeNet struct {
 	resolveErr  error
 	addrs       []netip.Addr
 	sig         string
+
+	failRegisters int           // fail this many registrations
+	failLookups   int           // fail this many lookups
+	slow          string        // a lookup of this name waits for its context
+	waiting       chan struct{} // told when such a lookup starts
+	interval      time.Duration // of the ticker; 0: the real one
 }
 
 func (f *fakeNet) add(format string, args ...any) {
@@ -57,6 +63,10 @@ func (f *fakeNet) server(what string) (shutdowner, error) {
 	if f.registerErr != nil {
 		return nil, f.registerErr
 	}
+	if f.failRegisters > 0 {
+		f.failRegisters--
+		return nil, errors.New("register failed")
+	}
 	f.add("%s", what)
 	return fakeServer{f, what}, nil
 }
@@ -71,7 +81,17 @@ func (f *fakeNet) deps() builtinDeps {
 		},
 		resolve: func(ctx context.Context, host string) ([]netip.Addr, error) {
 			f.mu.Lock()
+			if f.slow == host {
+				f.mu.Unlock()
+				f.waiting <- struct{}{}
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
 			defer f.mu.Unlock()
+			if f.failLookups > 0 {
+				f.failLookups--
+				return nil, errors.New("lookup timed out")
+			}
 			return f.addrs, f.resolveErr
 		},
 		ifaceSig: func() string {
@@ -80,6 +100,7 @@ func (f *fakeNet) deps() builtinDeps {
 			return f.sig
 		},
 		hostname: func() string { return "Mac.lan" },
+		interval: f.interval,
 	}
 }
 
@@ -300,6 +321,108 @@ func TestCloseKeepsSharedAddress(t *testing.T) {
 		"shutdown proxy C 50001 tci-192-168-1-50 192.168.1.50",
 		"proxy C 50001 tci-192-168-1-50 192.168.1.50")
 	wantAnnounced(t, c, "C", "tci-192-168-1-50.local")
+}
+
+// The other ways a registration is withdrawn send the same goodbye.
+func TestLookupFailureKeepsSharedAddress(t *testing.T) {
+	b, f := newTestBuiltin(t)
+	f.addrs = addrs("192.168.1.60")
+	_, first := publish(t, b, "A", 40001, "flexpad")
+	wantAnnounced(t, first, "A", "tci-192-168-1-60.local")
+	_, second := publish(t, b, "B", 50001, "flexpad")
+	wantAnnounced(t, second, "B", "tci-192-168-1-60.local")
+	f.take()
+
+	ticks(b, 5)
+	f.set(func() { f.failLookups = 1 }) // A's lookup fails, B's succeeds
+	ticks(b, 1)
+	wantLog(t, f,
+		"shutdown proxy A 40001 tci-192-168-1-60 192.168.1.60",
+		"shutdown proxy B 50001 tci-192-168-1-60 192.168.1.60",
+		"proxy B 50001 tci-192-168-1-60 192.168.1.60")
+	wantError(t, first, "flexpad.local")
+	wantAnnounced(t, second, "B", "tci-192-168-1-60.local")
+}
+
+func TestAddressChangeKeepsSharedAddress(t *testing.T) {
+	b, f := newTestBuiltin(t)
+	f.addrs = addrs("192.168.1.60")
+	_, moving := publish(t, b, "A", 40001, "flexpad")
+	wantAnnounced(t, moving, "A", "tci-192-168-1-60.local")
+	_, fixed := publish(t, b, "B", 50001, "192.168.1.60")
+	wantAnnounced(t, fixed, "B", "tci-192-168-1-60.local")
+	f.take()
+
+	f.set(func() { f.addrs = addrs("192.168.1.70") })
+	ticks(b, 6)
+	wantLog(t, f,
+		"shutdown proxy A 40001 tci-192-168-1-60 192.168.1.60",
+		"proxy A 40001 tci-192-168-1-70 192.168.1.70",
+		"shutdown proxy B 50001 tci-192-168-1-60 192.168.1.60",
+		"proxy B 50001 tci-192-168-1-60 192.168.1.60")
+	wantAnnounced(t, moving, "A", "tci-192-168-1-70.local")
+	wantAnnounced(t, fixed, "B", "tci-192-168-1-60.local")
+}
+
+func TestFailedReRegistrationKeepsSharedAddress(t *testing.T) {
+	b, f := newTestBuiltin(t)
+	_, first := publish(t, b, "A", 40001, "192.168.1.50")
+	wantAnnounced(t, first, "A", "tci-192-168-1-50.local")
+	_, second := publish(t, b, "B", 50001, "192.168.1.50")
+	wantAnnounced(t, second, "B", "tci-192-168-1-50.local")
+	f.take()
+
+	f.set(func() { f.sig, f.failRegisters = "two", 1 })
+	ticks(b, 1)
+	wantLog(t, f,
+		"shutdown proxy A 40001 tci-192-168-1-50 192.168.1.50",
+		// sent again because A's goodbye withdrew the address
+		"shutdown proxy B 50001 tci-192-168-1-50 192.168.1.50",
+		"proxy B 50001 tci-192-168-1-50 192.168.1.50",
+		// and again for the interface change
+		"shutdown proxy B 50001 tci-192-168-1-50 192.168.1.50",
+		"proxy B 50001 tci-192-168-1-50 192.168.1.50")
+	wantError(t, first, "register failed")
+}
+
+// returns fails the test when f has not returned after a second.
+func returns(t *testing.T, what string, f func() error) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- f() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("%s is waiting for an unrelated lookup", what)
+	}
+}
+
+func TestCloseDoesNotWaitForOtherLookups(t *testing.T) {
+	f := &fakeNet{sig: "one", slow: "slow.local", waiting: make(chan struct{}, 1)}
+	b := newBuiltin(f.deps())
+	// Not deferred: after a failure here, Close would hang too.
+	other, states := publish(t, b, "A", 40001, "localhost")
+	wantAnnounced(t, states, "A", "mac.local")
+	publish(t, b, "B", 50001, "slow")
+	<-f.waiting
+
+	returns(t, "Close of a publication", other.Close)
+	returns(t, "Close of the backend", b.Close)
+}
+
+func TestBackendCloseEndsLookupOfTick(t *testing.T) {
+	f := &fakeNet{sig: "one", interval: time.Millisecond, waiting: make(chan struct{}, 1)}
+	f.resolveErr = errors.New("no such host")
+	b := newBuiltin(f.deps())
+	_, states := publish(t, b, "A", 40001, "flexpad")
+	wantError(t, states, "flexpad.local")
+
+	f.set(func() { f.slow = "flexpad.local" })
+	<-f.waiting // the ticker's retry
+	returns(t, "Close of the backend", b.Close)
 }
 
 func TestCloseShutsDown(t *testing.T) {
