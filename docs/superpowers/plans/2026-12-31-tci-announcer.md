@@ -599,3 +599,60 @@ The UI (same content and wording as the web UI of Task 6, native controls):
   12. Licence: MIT.
   Every command in the README is one you ran or one that a task report shows ran; anything else is marked as not run.
 - [ ] **Step 5:** `make test` clean. Commit: `Add Makefile, systemd unit, CI workflow and README`.
+
+---
+
+## Amendment of 2026-12-31: one interface per remote announcement
+
+Found by an end-to-end check after Task 10: a Bonjour client on the same Mac
+as the announcer browsed an ip announcement and then hung while connecting.
+The spec's §3 now has "Own address" and "Interfaces", with the measurement.
+Tasks 11 and 12 implement them. They share no file.
+
+### Task 11: Built-in responder: one interface, no OS host name (Go)
+
+**Files:**
+- Create: `internal/announce/route.go`, `internal/announce/route_test.go`
+- Modify: `internal/announce/builtin.go`, `internal/announce/manager.go`, their tests, `internal/announce/builtin_mdns_test.go`, `internal/target/target_test.go` (example name only)
+
+**Interfaces:**
+- Consumes: `target.ProxyLabel`, the existing `Backend` / `Publication` / `Service` types, `zeroconf.RegisterProxy(instance, service, domain, port, host, ips, text, ifaces)`.
+- Produces: `routeFor(ip net.IP) (iface *net.Interface, own bool, err error)` and `localInterfaces() ([]ifaceAddr, error)` in `route.go`, both reached through fields or package variables that tests replace. No change to `Backend`, `Manager.Apply` or `Manager.Status` signatures.
+
+- [ ] **Step 1: Failing tests for `route.go`.** `TestRouteForLoopbackIsOwn` (`127.0.0.1` → own). `TestRouteForOwnAddressIsOwn` (the first address of `localInterfaces()` → own; skip when there is none). `TestUsableInterface` (a table over flags: up + multicast → usable; loopback, point-to-point, down, no multicast → not).
+- [ ] **Step 2: `route.go`.** `routeFor` opens a UDP socket, `connect`s it to the address on port 9 (nothing is sent), reads the local address, and finds the interface that has it. `own` is true when the target address is itself an address of this machine. An interface that is not usable gives `iface == nil` and no error (the caller then uses all interfaces). `localInterfaces` returns every usable interface that has an IPv4 address, with that address.
+- [ ] **Step 3: Failing tests for the built-in backend**, with the route functions and the register function replaced by fakes:
+  - `TestIPTargetRegistersOnRoutedInterface`: register is called once with `ifaces` = the routed interface.
+  - `TestIPTargetFallsBackToAllInterfaces`: route error, or `iface == nil` → `ifaces` empty.
+  - `TestLocalRegistersPerInterface`: two usable interfaces `192.168.1.5` and `10.0.0.5` → two registrations, hosts `tci-192-168-1-5` and `tci-10-0-0-5`, each with its one address and its one interface; the machine's own host name is never passed to register.
+  - `TestLocalWaitsWithoutNetwork`: no usable interface → the state is not "announcing" and its message is `No network yet. It will be announced when one appears.`; an interface appearing at the next tick registers it.
+  - `TestTickFollowsInterfaceChange`: the routed interface changes between ticks → the old registration is closed and a new one made; an unchanged answer registers nothing again.
+  - `TestInterfaceGoneClosesItsRegistration`: a local announcement loses one of two interfaces → that registration is closed, the other is untouched.
+  - `TestHostnameResolvingToOwnAddressIsLocal`.
+  - The shared-address tests of Task 3 keep passing or are rewritten for the new shape; none is deleted without a replacement that pins the same behaviour.
+- [ ] **Step 4: Failing test in the manager:** `TestOwnAddressIsPublishedAsLocal`: an ip entry whose address `ownAddress(ip)` reports as this machine's is handed to the backend as a local service (both backends go through this).
+- [ ] **Step 5: Implement.** The 60 s tick that re-resolves host names now also re-reads interfaces and routes for every publication. `Status().Target` for a local announcement is the proxy name of the interface that has the default route, else the first.
+- [ ] **Step 6:** `go vet ./... && go test -race ./...` clean; `TCIA_MDNS_TEST=1 go test ./internal/announce/ -run MDNS` passes; the four cross-builds of the Global Constraints pass. In `internal/target/target_test.go` the example `Johns-iPad.local.` becomes `Johns-iPad.local.` (and `johns-ipad` → `johns-ipad`), as the spec's table now says. Commit: `Announce remote servers on one interface; stop answering for the host name`.
+
+### Task 12: dns_sd publisher: one interface (Swift)
+
+**Files:**
+- Create: `apple/AnnouncerCore/Sources/AnnouncerCore/InterfaceRoute.swift`, `apple/AnnouncerCore/Tests/AnnouncerCoreTests/InterfaceRouteTests.swift`
+- Modify: `apple/AnnouncerCore/Sources/AnnouncerCore/DNSSDPublisher.swift`, `AnnouncerModel.swift` if it needs to pass a path-change signal, their tests, `Tests/AnnouncerCoreTests/TargetTests.swift` (example name only)
+
+**Interfaces:**
+- Consumes: `DNSServiceRegister` and `DNSServiceRegisterRecord` (both take an interface index; 0 means all), the publisher's existing retry timer and state reporting.
+- Produces: `struct InterfaceRoute { static func lookup(address: String) -> Result }` with `enum Result { case own, interface(UInt32), any }`, and `static func resolveFirstAddress(host: String, timeout: TimeInterval) -> String?`. The publisher takes the lookup as an injectable closure, defaulting to the real one.
+
+- [ ] **Step 1: Failing tests `InterfaceRouteTests`.** `testLoopbackIsOwn` (`127.0.0.1`, `::1`). `testOwnAddressIsOwn` (an address from `getifaddrs`; skipped when the machine has none). `testUnroutableIsAny` (a made-up closure result is not needed here: use an address family with no route, or skip when the machine routes everything).
+- [ ] **Step 2: `InterfaceRoute.swift`.** UDP socket, `connect` (nothing is sent), `getsockname`, then `getifaddrs` to find the interface with that local address. `.any` when there is no route or the interface is loopback, point-to-point or has no `IFF_MULTICAST`. `.own` when the target address is an address of this device. `resolveFirstAddress` uses `getaddrinfo` off the main thread with the timeout.
+- [ ] **Step 3: Failing publisher tests**, with the lookup injected and the existing fake of the dns_sd calls:
+  - `testIPTargetRegistersOnRoutedInterface`: the record and the service are both registered with that interface index.
+  - `testIPTargetFallsBackToAllInterfaces`: `.any` → index 0 for both.
+  - `testOwnAddressIsRegisteredAsLocal`: no proxy record; an ordinary registration with index 0.
+  - `testHostnameUsesInterfaceOfResolvedAddress`: SRV target stays the name; the index is the resolved address's interface; an unresolved name → index 0.
+  - `testRecheckMovesToNewInterface`: the lookup's answer changes → on the next recheck the old registration is removed and a new one made on the new index; an unchanged answer does nothing.
+  - `testLocalIsUntouched`: local stays an ordinary registration with index 0.
+  - With `TCIA_MDNS_TEST=1`: `testRealProxyIsSeenOnOneInterfaceOnly`: publish an ip target that routes through a real interface (use the default gateway's address, read from the routing table; nothing is sent to it), browse `_tci._tcp`, and assert every browse result for that name carries that one interface index.
+- [ ] **Step 4: Implement.** Rechecks: a 60 s timer while any non-local announcement is published, and `recheckInterfaces()` as a public method that the model calls from an `NWPathMonitor` update. The recheck never touches a registration whose answer did not change.
+- [ ] **Step 5:** `swift test` clean with and without `TCIA_MDNS_TEST=1`, no new warnings; thread sanitizer run clean. In `TargetTests.swift` the example `Johns-iPad.local.` becomes `Johns-iPad.local.` (and `johns-ipad` → `johns-ipad`). Commit: `Announce remote servers on the interface that reaches them`.

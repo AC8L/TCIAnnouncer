@@ -34,7 +34,7 @@ trailing dot.
 
 | Input | Kind | What is published |
 |---|---|---|
-| empty, `localhost` (any case), a loopback IP (`127.0.0.0/8`, `::1`) | **local** | An ordinary registration: the SRV target is this machine's own mDNS host name, and the system answers its addresses. |
+| empty, `localhost` (any case), a loopback IP (`127.0.0.0/8`, `::1`) | **local** | An ordinary registration: the SRV target is this machine's own mDNS host name, and the system answers its addresses. (The built-in responder does it differently: see "Interfaces".) |
 | any other IP literal (v4 or v6; IPv4-mapped v6 is unmapped to v4) | **ip** | A proxy host record `tci-<ip>.local` (A or AAAA) with the IP, where `<ip>` is the canonical text of the address with every `.` and `:` replaced by `-`; the SRV target is that name. A label that would end in `-` (an address ending in `::`) gets `0` appended. |
 | a host name | **hostname** | The SRV target is the name itself. No address record: whoever owns the name answers for it. A name with no dot gets `.local` appended. Stored lower-case. |
 
@@ -88,6 +88,47 @@ instance name, the backend's own renaming is used (Bonjour, `dns_sd`:
 `Name (2)`; Avahi: `Name #2`) and the name actually announced is shown to the
 user. The Go program's built-in responder does **not** rename (a limit of the
 library: it detects no conflicts) and reports the requested name.
+
+**Own address:** an ip target that is one of this machine's own addresses is
+announced as **local**. Where the program itself resolves a host name (the
+built-in responder always; the Apple app to find the interface, see below)
+and the answer is one of this machine's own addresses, that announcement is
+local too.
+
+**Interfaces.** Measured on 2026-12-31 on a Mac that also has virtual-machine
+bridge interfaces: an ip announcement registered on every interface makes a
+client *on the same machine* hang. Apple's Network framework connects through
+an interface the service was found on; it chose a bridge interface, and the
+target is not reachable through that one. Seen with the built-in responder
+and with Apple's own `dns-sd -P`. Registered on the LAN interface alone
+(`dns-sd -i en1 -P`), the same client connected at once. Clients on other
+machines are not affected. So:
+
+- An **ip** or **hostname** announcement is registered on **one interface:
+  the one the system routes the target's address through**. It is found
+  without sending anything: a UDP socket is `connect`ed to the address and
+  its local address names the interface. For a host name, the name is
+  resolved first, only to find the interface; `dns_sd` still publishes the
+  name itself as the SRV target.
+- It falls back to **all interfaces** when the name does not resolve, there
+  is no route, or the interface found is loopback, point-to-point or does not
+  do multicast.
+- The choice is made again every 60 seconds, and in the Apple app also when
+  the network path changes. A different answer registers the announcement
+  again on the new interface.
+- **local** announcements go to all interfaces (`dns_sd`, Avahi).
+- **Avahi** is not changed: it publishes on the interfaces Avahi serves, and
+  a client on the same Linux machine connects by ordinary routing.
+- **The built-in responder never answers for the machine's own host name.**
+  A second responder that answers for the name the operating system's own
+  responder owns can disagree with it, and on the measured Mac the library
+  announced `Mac.local` (the kernel host name) although the machine's Bonjour
+  name is different. A **local** announcement in the built-in responder is
+  therefore one registration per network interface that is up, does
+  multicast, is not loopback or point-to-point, and has an IPv4 address:
+  proxy host `tci-<that interface's IPv4 address>.local`, with that address,
+  registered on that interface only. Interfaces are looked at again every 60
+  seconds. With no such interface the announcement waits and says so.
 
 ## 4. TCI probe (identical rules in Go and Swift)
 
