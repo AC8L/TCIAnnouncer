@@ -48,7 +48,7 @@ struct ContentView: View {
             case .edit(let entry): EditAnnouncementView(model: model, entry: entry)
             }
         }
-        .alert(deleteQuestion, isPresented: isAskingToDelete, presenting: entryToDelete) { entry in
+        .alert(deleteQuestion(entryToDelete?.name ?? ""), isPresented: isAskingToDelete, presenting: entryToDelete) { entry in
             Button("Delete", role: .destructive) { model.delete(id: entry.id) }
             Button("Cancel", role: .cancel) {}
         }
@@ -102,10 +102,6 @@ struct ContentView: View {
         }
     }
 
-    private var deleteQuestion: String {
-        "Stop announcing \"\(entryToDelete?.name ?? "")\" and remove it?"
-    }
-
     private var isAskingToDelete: Binding<Bool> {
         Binding(get: { entryToDelete != nil }, set: { if !$0 { entryToDelete = nil } })
     }
@@ -157,13 +153,18 @@ struct ContentView: View {
     #endif
 }
 
+/// Asked before an announcement is deleted, in the list and in the edit sheet.
+func deleteQuestion(_ name: String) -> String {
+    "Stop announcing \"\(name)\" and remove it?"
+}
+
 /// Tells of a TCI server running on this device.
 struct FoundServerNote: View {
     let found: FoundServer
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Label("Found \(found.info.device) on this device (TCI on port \(String(found.port))).",
+            Label("Found \(found.info.serverName) on this device (TCI on port \(String(found.port))).",
                   systemImage: "antenna.radiowaves.left.and.right")
             if found.loopbackOnly {
                 Label("It only listens on this device's loopback address, so other programs cannot reach it through the announcement. Allow network connections in the TCI program.",

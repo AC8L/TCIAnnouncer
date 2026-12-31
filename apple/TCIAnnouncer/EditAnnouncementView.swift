@@ -12,6 +12,7 @@ struct EditAnnouncementView: View {
     /// Why it was not saved, or cannot be tested.
     @State private var error: ValidationError?
     @State private var test = TestState.idle
+    @State private var isAskingToDelete = false
     @FocusState private var focus: ValidationError.Field?
     @Environment(\.dismiss) private var dismiss
 
@@ -62,6 +63,11 @@ struct EditAnnouncementView: View {
                     testResult
                     errorText(for: .none)
                 }
+                if entry != nil {
+                    Section {
+                        Button("Delete", role: .destructive) { isAskingToDelete = true }
+                    }
+                }
             }
             .formStyle(.grouped)
             .navigationTitle(entry == nil ? "Add a TCI server" : "Edit a TCI server")
@@ -78,8 +84,15 @@ struct EditAnnouncementView: View {
             }
         }
         #if os(macOS)
-        .frame(width: 440, height: found == nil ? 370 : 450)
+        .frame(width: 440, height: found == nil && entry == nil ? 370 : 450)
         #endif
+        .alert(deleteQuestion(entry?.name ?? ""), isPresented: $isAskingToDelete) {
+            Button("Delete", role: .destructive) {
+                if let entry { model.delete(id: entry.id) }
+                dismiss()
+            }
+            Button("Cancel", role: .cancel) {}
+        }
         .onChange(of: draft.name) { _ in clearError(of: .name) }
         .onChange(of: draft.host) { _ in
             clearError(of: .host)
@@ -162,7 +175,7 @@ struct EditAnnouncementView: View {
             guard draft.host == asked.host, draft.port == asked.port else { return }
             switch result {
             case .success(let (info, suggestedName)):
-                test = .passed("TCI server found: \(info.device) (\(info.protocolName) \(info.version))")
+                test = .passed(info.foundText)
                 if draft.name.isEmpty { draft.name = suggestedName }
             case .failure(let failure) where failure.field == .none:
                 test = .failed(failure.message + permissionHint(for: failure, host: asked.host))

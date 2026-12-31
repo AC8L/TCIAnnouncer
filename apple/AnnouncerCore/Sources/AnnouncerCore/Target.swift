@@ -1,4 +1,7 @@
 import Foundation
+#if os(macOS)
+import SystemConfiguration
+#endif
 
 /// An IP address in its canonical form. IPv4-mapped IPv6 is held as IPv4.
 public struct IPAddress: Equatable, Hashable, Sendable {
@@ -147,6 +150,10 @@ public func normalizeInstanceName(_ name: String) throws -> String {
     if text.unicodeScalars.contains(where: isControl) {
         throw TargetError(message: "The name cannot contain control characters such as tabs or line breaks.")
     }
+    if text.hasSuffix(".") {
+        // The Go program's responder cannot announce it, and the rules are the same.
+        throw TargetError(message: "The name cannot end with a dot.")
+    }
     return text
 }
 
@@ -155,7 +162,7 @@ public func suggestName(device: String, target: AnnounceTarget, machine: String)
     // U+FFFD stands for bytes that were not valid UTF-8.
     var cleaned = String.UnicodeScalarView()
     cleaned.append(contentsOf: device.unicodeScalars.filter { !isControl($0) && $0 != "\u{FFFD}" })
-    var dev = trimmed(String(cleaned))
+    var dev = trimmedEnd(trimmed(String(cleaned)))
     if dev.isEmpty {
         dev = "TCI"
     }
@@ -172,7 +179,7 @@ public func suggestName(device: String, target: AnnounceTarget, machine: String)
         if bytes > maxNameBytes { break }
         result.append(scalar)
     }
-    return trimmed(String(result))
+    return trimmedEnd(String(result))
 }
 
 /// A host name up to its first dot.
@@ -180,8 +187,28 @@ public func shortHostname(_ h: String) -> String {
     String(h.prefix { $0 != "." })
 }
 
+/// This machine's name without a domain, for suggested names. Looks nothing up
+/// on the network, unlike `ProcessInfo.hostName`, which can block for seconds.
+public func localMachineName() -> String {
+    #if os(macOS)
+    if let name = SCDynamicStoreCopyLocalHostName(nil) as String?, !name.isEmpty {
+        return name
+    }
+    #endif
+    var buffer = [CChar](repeating: 0, count: 256)
+    guard gethostname(&buffer, buffer.count - 1) == 0 else { return "" }
+    return shortHostname(String(cString: buffer))
+}
+
 private func isControl(_ scalar: Unicode.Scalar) -> Bool {
     scalar.properties.generalCategory == .control
+}
+
+/// Drops white space and dots from the end: a name cannot end with a dot.
+private func trimmedEnd(_ text: String) -> String {
+    var scalars = text.unicodeScalars[...]
+    while let last = scalars.last, last == "." || last.properties.isWhitespace { scalars.removeLast() }
+    return String(scalars)
 }
 
 /// Trims white space by Unicode scalar.

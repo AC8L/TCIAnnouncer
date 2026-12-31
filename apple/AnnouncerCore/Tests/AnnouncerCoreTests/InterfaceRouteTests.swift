@@ -37,12 +37,31 @@ final class InterfaceRouteTests: XCTestCase {
         XCTAssertEqual(InterfaceRoute.lookup(address: String(neighbour)), .interface(if_nametoindex(own.interface)))
     }
 
-    func testUnroutableIsAny() {
+    func testNotAnAddressIsAny() {
         XCTAssertEqual(InterfaceRoute.lookup(address: "not an address"), .any)
-        // Only a global IPv6 address (2000::/3) comes with a route to the others.
-        let hasGlobalIPv6 = ownAddresses().contains { $0.text.contains(":") && "23".contains($0.text.first!) }
-        if !hasGlobalIPv6 {
-            XCTAssertEqual(InterfaceRoute.lookup(address: "2001:db8::1"), .any)
+    }
+
+    func testUnroutableIsAny() throws {
+        // A documentation address: nobody has it, but a default route leads there all the same.
+        let address = "2001:db8::1"
+        try XCTSkipIf(hasRoute(toIPv6: address), "this machine has a route for \(address)")
+        XCTAssertEqual(InterfaceRoute.lookup(address: address), .any)
+    }
+
+    /// Asks the system without the code under test. Connecting a UDP socket sends nothing.
+    private func hasRoute(toIPv6 text: String) -> Bool {
+        var address = sockaddr_in6()
+        address.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+        address.sin6_family = sa_family_t(AF_INET6)
+        address.sin6_port = UInt16(9).bigEndian
+        guard inet_pton(AF_INET6, text, &address.sin6_addr) == 1 else { return false }
+        let descriptor = socket(AF_INET6, SOCK_DGRAM, 0)
+        guard descriptor >= 0 else { return false }
+        defer { close(descriptor) }
+        return withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in6>.size)) == 0
+            }
         }
     }
 

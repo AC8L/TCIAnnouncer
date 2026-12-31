@@ -12,6 +12,15 @@ public struct TCIInfo: Equatable, Sendable {
         self.version = version
         self.device = device
     }
+
+    /// For "Found … on this device".
+    public var serverName: String { device.isEmpty ? "a TCI server" : device }
+
+    /// The answer of a test that found one.
+    public var foundText: String {
+        let what = "(\(protocolName) \(version))"
+        return device.isEmpty ? "Found a TCI server \(what)" : "TCI server found: \(device) \(what)"
+    }
 }
 
 public enum TCIProbeError: Error, Equatable, LocalizedError {
@@ -148,7 +157,7 @@ private final class ProbeSession: @unchecked Sendable {
                 self.sayGoodbye()
             }
         case .waiting(let error), .failed(let error):
-            failure = describe(error)
+            failure = unreachableReason(error)
             finish()
         default:
             break
@@ -204,13 +213,17 @@ private final class ProbeSession: @unchecked Sendable {
             continuation.resume(throwing: TCIProbeError.unreachable(failure))
         }
     }
+}
 
-    private func describe(_ error: NWError) -> String {
-        switch error {
-        case .posix(.ECONNREFUSED): return "the connection was refused"
-        case .dns: return "the host name was not found"
-        default: return error.localizedDescription
-        }
+/// Why there was no connection, as part of the sentence of `TCIProbeError.unreachable`.
+func unreachableReason(_ error: NWError) -> String {
+    switch error {
+    case .posix(.ECONNREFUSED): return "the connection was refused"
+    case .posix(.ETIMEDOUT): return "it did not answer in time"
+    case .posix(.EHOSTUNREACH), .posix(.ENETUNREACH), .posix(.EHOSTDOWN), .posix(.ENETDOWN):
+        return "there is no way to it from this network"
+    case .dns: return "the host name was not found"
+    default: return "the connection failed"
     }
 }
 

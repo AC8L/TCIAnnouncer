@@ -82,10 +82,10 @@ final class TargetTests: XCTestCase {
 
     func testNormalizeInstanceName() throws {
         XCTAssertEqual(try normalizeInstanceName("  FLEX  "), "FLEX")
-        for bad in ["", "   ", String(repeating: "a", count: 64), "a\u{0}b", "a\nb", "a\r\nb"] {
+        for bad in ["", "   ", String(repeating: "a", count: 64), "a\u{0}b", "a\nb", "a\r\nb", "FLEX.", "FLEX. ", "."] {
             XCTAssertThrowsError(try normalizeInstanceName(bad), bad.debugDescription)
         }
-        for good in [String(repeating: "a", count: 63), "Rádio ü"] {
+        for good in [String(repeating: "a", count: 63), "Rádio ü", "TCI at 192.168.1.50", ".a..b"] {
             XCTAssertEqual(try normalizeInstanceName(good), good)
         }
     }
@@ -109,6 +109,9 @@ final class TargetTests: XCTestCase {
             ("FLEX-6700", .hostname("johns-ipad.local"), "Mac", "FLEX-6700 at johns-ipad"),
             ("FL\u{0}EX\n\u{FFFD}", .local, "Mac", "FLEX on Mac"),
             ("\u{1}", .local, "Mac", "TCI on Mac"),
+            ("Radio Inc.", .local, "", "Radio Inc"),
+            (" . ", .local, "Mac", "TCI on Mac"),
+            (String(repeating: "a", count: 55), ip, "", String(repeating: "a", count: 55) + " at 192"),
         ]
         for (device, target, machine, want) in table {
             XCTAssertEqual(suggestName(device: device, target: target, machine: machine), want)
@@ -125,6 +128,14 @@ final class TargetTests: XCTestCase {
         // No trailing space is left by the cut.
         let spaced = suggestName(device: String(repeating: "a", count: 62), target: .local, machine: "Mac")
         XCTAssertEqual(spaced, String(repeating: "a", count: 62))
+    }
+
+    func testLocalMachineName() {
+        let start = Date()
+        let name = localMachineName()
+        XCTAssertLessThan(Date().timeIntervalSince(start), 1, "it is asked for on the main thread")
+        XCTAssertFalse(name.isEmpty)
+        XCTAssertFalse(name.contains("."), name)
     }
 
     func testShortHostname() {

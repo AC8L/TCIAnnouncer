@@ -42,7 +42,7 @@ struct TCIAnnouncerApp: App {
     }
 
     private static var machineName: String {
-        let name = shortHostname(ProcessInfo.processInfo.hostName)
+        let name = localMachineName()
         #if os(iOS)
         if name.isEmpty || name == "localhost" {
             return UIDevice.current.name

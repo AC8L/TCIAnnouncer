@@ -1,5 +1,6 @@
+import Network
 import XCTest
-import AnnouncerCore
+@testable import AnnouncerCore
 
 final class TCIProbeTests: XCTestCase {
     private func startFake(_ behaviour: FakeTCIServer.Behaviour) throws -> FakeTCIServer {
@@ -131,6 +132,41 @@ final class TCIProbeTests: XCTestCase {
         parser.feed("Device:FLEX-6700;PROTOCOL:CommonRadio,2.1;")
         XCTAssertEqual(parser.info, TCIInfo(protocolName: "CommonRadio", version: "2.1", device: "FLEX-6700"))
         XCTAssertTrue(parser.isDone)
+    }
+
+    func testParserTrimsValues() {
+        var parser = TCIGreetingParser()
+        parser.feed("protocol: ExpertSDR3 , 1.9 ,extra;device: SunSDR2 DX ;")
+        XCTAssertEqual(parser.info, TCIInfo(protocolName: "ExpertSDR3", version: "1.9", device: "SunSDR2 DX"))
+    }
+
+    /// The user reads the reason inside a sentence: never the system's own text, and no second period.
+    func testUnreachableReasonsArePlain() {
+        let table: [(NWError, String)] = [
+            (.posix(.ECONNREFUSED), "the connection was refused"),
+            (.posix(.ETIMEDOUT), "it did not answer in time"),
+            (.posix(.EHOSTUNREACH), "there is no way to it from this network"),
+            (.posix(.ENETUNREACH), "there is no way to it from this network"),
+            (.posix(.EHOSTDOWN), "there is no way to it from this network"),
+            (.posix(.ENETDOWN), "there is no way to it from this network"),
+            (.dns(-65554), "the host name was not found"),
+            (.posix(.ECONNRESET), "the connection failed"),
+            (.tls(-9800), "the connection failed"),
+        ]
+        for (error, want) in table {
+            let reason = unreachableReason(error)
+            XCTAssertEqual(reason, want, "\(error)")
+            XCTAssertFalse(TCIProbeError.unreachable(reason).localizedDescription.contains(".."))
+        }
+    }
+
+    func testAServerWithoutADeviceNameIsStillNamed() {
+        let named = TCIInfo(protocolName: "CommonRadio", version: "2.1", device: "FLEX-6700")
+        XCTAssertEqual(named.serverName, "FLEX-6700")
+        XCTAssertEqual(named.foundText, "TCI server found: FLEX-6700 (CommonRadio 2.1)")
+        let unnamed = TCIInfo(protocolName: "ExpertSDR3", version: "1.9", device: "")
+        XCTAssertEqual(unnamed.serverName, "a TCI server")
+        XCTAssertEqual(unnamed.foundText, "Found a TCI server (ExpertSDR3 1.9)")
     }
 
     func testParserStopsAtReady() {
