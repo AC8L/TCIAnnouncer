@@ -1,6 +1,10 @@
 name: CI
 
-on: [push, pull_request]
+# Not on every push: a branch with a pull request would run twice.
+on:
+  push:
+    branches: [main]
+  pull_request:
 
 permissions:
   contents: read
@@ -52,6 +56,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: make apple-test
+      - name: Build for macOS
+        run: >-
+          xcodebuild -project apple/TCIAnnouncer.xcodeproj -scheme TCIAnnouncer
+          -destination 'generic/platform=macOS'
+          -configuration Release -derivedDataPath build/apple CODE_SIGNING_ALLOWED=NO build
       - name: Build for the iOS Simulator
         run: >-
           xcodebuild -project apple/TCIAnnouncer.xcodeproj -scheme TCIAnnouncer

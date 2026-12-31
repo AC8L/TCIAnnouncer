@@ -611,6 +611,8 @@ Tasks 11 and 12 implement them. They share no file.
 
 ### Task 11: Built-in responder: one interface, no OS host name (Go)
 
+**Superseded in part by spec §3 "Interfaces":** a local announcement is one registration on all interfaces under `tci-<machine>.local`, not one per interface (Steps 3 and 5). `TestLocalRegistersOnceUnderOwnName` replaces `TestLocalRegistersPerInterface`; `TestLocalReregistersWhenInterfacesChange` and `TestLocalUntouchedWhenNothingChanges` replace `TestInterfaceGoneClosesItsRegistration`.
+
 **Files:**
 - Create: `internal/announce/route.go`, `internal/announce/route_test.go`
 - Modify: `internal/announce/builtin.go`, `internal/announce/manager.go`, their tests, `internal/announce/builtin_mdns_test.go`, `internal/target/target_test.go` (example name only)
