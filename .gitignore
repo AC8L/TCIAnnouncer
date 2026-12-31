@@ -1,4 +1,5 @@
 # build output
+/build/
 /dist/
 /tci-announcer
 /tci-announcer.exe
