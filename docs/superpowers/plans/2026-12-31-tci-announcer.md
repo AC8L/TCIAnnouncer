@@ -632,7 +632,7 @@ Tasks 11 and 12 implement them. They share no file.
   - The shared-address tests of Task 3 keep passing or are rewritten for the new shape; none is deleted without a replacement that pins the same behaviour.
 - [ ] **Step 4: Failing test in the manager:** `TestOwnAddressIsPublishedAsLocal`: an ip entry whose address `ownAddress(ip)` reports as this machine's is handed to the backend as a local service (both backends go through this).
 - [ ] **Step 5: Implement.** The 60 s tick that re-resolves host names now also re-reads interfaces and routes for every publication. `Status().Target` for a local announcement is the proxy name of the interface that has the default route, else the first.
-- [ ] **Step 6:** `go vet ./... && go test -race ./...` clean; `TCIA_MDNS_TEST=1 go test ./internal/announce/ -run MDNS` passes; the four cross-builds of the Global Constraints pass. In `internal/target/target_test.go` the example `Johns-iPad.local.` becomes `Johns-iPad.local.` (and `johns-ipad` → `johns-ipad`), as the spec's table now says. Commit: `Announce remote servers on one interface; stop answering for the host name`.
+- [ ] **Step 6:** `go vet ./... && go test -race ./...` clean; `TCIA_MDNS_TEST=1 go test ./internal/announce/ -run MDNS` passes; the four cross-builds of the Global Constraints pass. In `internal/target/target_test.go` the example host name is the neutral `Johns-iPad.local.` (`johns-ipad`), as the spec's table says. Commit: `Announce remote servers on one interface; stop answering for the host name`.
 
 ### Task 12: dns_sd publisher: one interface (Swift)
 
@@ -655,4 +655,4 @@ Tasks 11 and 12 implement them. They share no file.
   - `testLocalIsUntouched`: local stays an ordinary registration with index 0.
   - With `TCIA_MDNS_TEST=1`: `testRealProxyIsSeenOnOneInterfaceOnly`: publish an ip target that routes through a real interface (use the default gateway's address, read from the routing table; nothing is sent to it), browse `_tci._tcp`, and assert every browse result for that name carries that one interface index.
 - [ ] **Step 4: Implement.** Rechecks: a 60 s timer while any non-local announcement is published, and `recheckInterfaces()` as a public method that the model calls from an `NWPathMonitor` update. The recheck never touches a registration whose answer did not change.
-- [ ] **Step 5:** `swift test` clean with and without `TCIA_MDNS_TEST=1`, no new warnings; thread sanitizer run clean. In `TargetTests.swift` the example `Johns-iPad.local.` becomes `Johns-iPad.local.` (and `johns-ipad` → `johns-ipad`). Commit: `Announce remote servers on the interface that reaches them`.
+- [ ] **Step 5:** `swift test` clean with and without `TCIA_MDNS_TEST=1`, no new warnings; thread sanitizer run clean. In `TargetTests.swift` the example host name is the neutral `Johns-iPad.local.` (`johns-ipad`). Commit: `Announce remote servers on the interface that reaches them`.
