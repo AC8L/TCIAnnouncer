@@ -267,6 +267,41 @@ final class DNSSDPublisherTests: XCTestCase {
         XCTAssertEqual(hostTarget, "fallback.example")
     }
 
+    #if os(macOS)
+    func testRealProxyIsSeenOnOneInterfaceOnly() async throws {
+        let (gateway, interface) = try defaultRoute()
+        let index = if_nametoindex(interface)
+        try XCTSkipUnless(InterfaceRoute.lookup(address: gateway) == .interface(index),
+                          "the default route does not go through an ordinary network")
+        let name = randomName()
+        _ = try await publish(name, 40001, try classifyHost(gateway)).announced()
+
+        let listings = await DNSSDTestBrowser.listings(for: 3).filter { $0.name == name }
+        XCTAssertEqual(listings, [.init(name: name, interface: index)])
+    }
+
+    /// Reads the routing table; nothing is sent.
+    private func defaultRoute() throws -> (gateway: String, interface: String) {
+        let route = Process()
+        route.executableURL = URL(fileURLWithPath: "/sbin/route")
+        route.arguments = ["-n", "get", "default"]
+        let output = Pipe()
+        route.standardOutput = output
+        route.standardError = FileHandle.nullDevice
+        try route.run()
+        let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        route.waitUntilExit()
+        func value(_ key: String) -> String? {
+            text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+                .first { $0.hasPrefix(key + ": ") }.map { String($0.dropFirst(key.count + 2)) }
+        }
+        guard let gateway = value("gateway"), let interface = value("interface"), IPAddress(gateway) != nil else {
+            throw XCTSkip("this machine has no default route")
+        }
+        return (gateway, interface)
+    }
+    #endif
+
     private func quickPublisher() -> DNSSDPublisher {
         let publisher = DNSSDPublisher()
         publisher.retryInterval = 0.3

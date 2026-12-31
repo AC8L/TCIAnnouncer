@@ -5,15 +5,26 @@ import dnssd
 enum DNSSDTestBrowser {
     /// The instance names listed after browsing for `seconds`.
     static func browse(type: String = "_tci._tcp", for seconds: TimeInterval) async -> Set<String> {
-        let query = Query<Set<String>>(initial: [])
+        Set(await listings(type: type, for: seconds).map(\.name))
+    }
+
+    struct Listing: Hashable {
+        let name: String
+        let interface: UInt32
+    }
+
+    /// The same, once per interface the instance is seen on.
+    static func listings(type: String = "_tci._tcp", for seconds: TimeInterval) async -> Set<Listing> {
+        let query = Query<Set<Listing>>(initial: [])
         return await query.run(for: seconds) { ref, context in
-            DNSServiceBrowse(&ref, 0, 0, type, "local.", { _, flags, _, error, name, _, _, context in
+            DNSServiceBrowse(&ref, 0, 0, type, "local.", { _, flags, interface, error, name, _, _, context in
                 guard error == kDNSServiceErr_NoError, let name, let context else { return }
-                let query = Query<Set<String>>.from(context)
+                let query = Query<Set<Listing>>.from(context)
+                let listing = Listing(name: String(cString: name), interface: interface)
                 if flags & DNSServiceFlags(kDNSServiceFlagsAdd) != 0 {
-                    query.value.insert(String(cString: name))
+                    query.value.insert(listing)
                 } else {
-                    query.value.remove(String(cString: name))
+                    query.value.remove(listing)
                 }
             }, context)
         }

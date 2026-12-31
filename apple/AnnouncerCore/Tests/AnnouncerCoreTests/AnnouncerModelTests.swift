@@ -213,6 +213,18 @@ final class AnnouncerModelTests: XCTestCase {
         XCTAssertEqual(publisher.calls, ["restartAll"])
     }
 
+    func testNetworkChangeRechecksInterfaces() async throws {
+        let model = makeModel()
+        XCTAssertEqual(publisher.rechecks, 0)
+        model.start()
+        // The system reports the present network right after the start.
+        for _ in 0..<100 where publisher.rechecks == 0 {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertGreaterThan(publisher.rechecks, 0)
+        withExtendedLifetime(model) {}
+    }
+
     private func failure<T>(of result: Result<T, ValidationError>) -> ValidationError? {
         if case .failure(let error) = result { return error }
         return nil
@@ -232,6 +244,7 @@ private final class FakePublisher: ServicePublishing {
     private(set) var published: [Publication] = []
     private(set) var cancelled: [UUID] = []
     private(set) var calls: [String] = []
+    private(set) var rechecks = 0
 
     func publish(_ spec: ServiceSpec, onState: @escaping (PublishState) -> Void) -> UUID {
         let publication = Publication(token: UUID(), spec: spec, onState: onState)
@@ -249,6 +262,10 @@ private final class FakePublisher: ServicePublishing {
 
     func restartAll() {
         calls.append("restartAll")
+    }
+
+    func recheckInterfaces() {
+        rechecks += 1
     }
 
     /// Fires a state of the latest publication.

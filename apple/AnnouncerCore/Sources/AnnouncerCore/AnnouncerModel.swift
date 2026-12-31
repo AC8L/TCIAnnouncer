@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import Network
 
 /// How one announcement is doing. Texts that do not apply are empty.
 public struct EntryStatus: Equatable, Sendable {
@@ -56,6 +57,7 @@ public final class AnnouncerModel: ObservableObject {
     }
     /// By `Announcement.id`.
     private var publications: [String: Publication] = [:]
+    private var pathMonitor: NWPathMonitor?
 
     public init(store: AnnouncementStore, publisher: ServicePublishing, machineName: String,
                 detect: @escaping () async -> [FoundServer] = detectLocalTCI,
@@ -72,6 +74,22 @@ public final class AnnouncerModel: ObservableObject {
     /// Publishes every enabled entry.
     public func start() {
         announcements.forEach(apply)
+        watchNetwork()
+    }
+
+    /// Another network can mean another interface to announce on.
+    private func watchNetwork() {
+        guard pathMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] _ in
+            MainActor.assumeIsolated { self?.publisher.recheckInterfaces() }
+        }
+        monitor.start(queue: .main)
+        pathMonitor = monitor
+    }
+
+    deinit {
+        pathMonitor?.cancel()
     }
 
     public func add(_ draft: Draft) throws {

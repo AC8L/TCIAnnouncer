@@ -30,6 +30,9 @@ public protocol ServicePublishing: AnyObject {
     func cancel(_ token: UUID)
     /// Drops every registration with the daemon and makes each again (iOS: after the app was suspended).
     func restartAll()
+    /// Moves announcements of other machines whose network interface has
+    /// changed. The rest are not touched. For when the network changed.
+    func recheckInterfaces()
 }
 
 /// Publishes through the system's Bonjour (the `dns_sd` API).
@@ -38,16 +41,25 @@ public final class DNSSDPublisher: ServicePublishing, @unchecked Sendable {
     private let queue = DispatchQueue(label: "AnnouncerCore.dnssd")
     private var registrations: [UUID: Registration] = [:]
     /// The proxy address records, all on `connection`.
-    private var records: [IPAddress: AddressRecord] = [:]
+    private var records: [RecordKey: AddressRecord] = [:]
     private var connection: DNSServiceRef?
     /// Kept for `breakSharedConnection` only.
     private var connectionSocket: Int32 = -1
     /// Runs while an announcement is down because the daemon dropped it.
     private var retryTimer: DispatchSourceTimer?
+    /// Runs while an announcement of another machine is published.
+    private var recheckTimer: DispatchSourceTimer?
+
+    private let lookup: (String) -> InterfaceRoute.Result
+    /// Blocks until the name is resolved or time is up.
+    private let resolve: (String) -> String?
+    private let dns: DNSSDCalls
 
     /// How often announcements the daemon dropped are tried again. This and the
-    /// next two are changed by tests only, before the first `publish`.
+    /// next three are changed by tests only, before the first `publish`.
     var retryInterval: TimeInterval = 10
+    /// How often the interfaces are looked at again.
+    var recheckInterval: TimeInterval = 60
     /// How long to wait for the host name the daemon really gave a local service.
     var resolveTimeout: TimeInterval = 2
     var fallbackHostName: () -> String = { ProcessInfo.processInfo.hostName }
@@ -57,27 +69,41 @@ public final class DNSSDPublisher: ServicePublishing, @unchecked Sendable {
     private var live: Set<UUID> = []
     private let liveLock = NSLock()
 
-    public init() {}
+    public convenience init() {
+        self.init(lookup: InterfaceRoute.lookup)
+    }
+
+    init(lookup: @escaping (String) -> InterfaceRoute.Result,
+         resolve: @escaping (String) -> String? = { InterfaceRoute.resolveFirstAddress(host: $0, timeout: 3) },
+         dns: DNSSDCalls = DNSSDCalls()) {
+        self.lookup = lookup
+        self.resolve = resolve
+        self.dns = dns
+    }
 
     deinit {
         retryTimer?.cancel()
+        recheckTimer?.cancel()
+        let dns = dns
         let registrations = Array(registrations.values)
         let records = Array(records.values)
         let connection = connection
         queue.async {
             registrations.forEach { $0.deallocate() }
-            if let connection { DNSServiceRefDeallocate(connection) }
+            if let connection { dns.deallocate(connection) }
             // C holds pointers to the records until here.
             withExtendedLifetime(records) {}
         }
     }
 
     public func publish(_ spec: ServiceSpec, onState: @escaping (PublishState) -> Void) -> UUID {
-        let registration = Registration(spec: spec, onState: onState, publisher: self)
+        let registration = Registration(spec: spec, onState: onState, dns: dns, publisher: self)
         _ = liveLock.withLock { live.insert(registration.token) }
         queue.async {
             self.registrations[registration.token] = registration
-            self.start(registration)
+            self.update(registration)
+            self.findRoute(for: registration)
+            self.updateRecheckTimer()
         }
         return registration.token
     }
@@ -86,47 +112,111 @@ public final class DNSSDPublisher: ServicePublishing, @unchecked Sendable {
         _ = liveLock.withLock { live.remove(token) }
         queue.async {
             guard let registration = self.registrations.removeValue(forKey: token) else { return }
-            registration.deallocate()
-            if case .ip(let address) = registration.spec.target {
-                self.releaseRecord(for: address, user: token)
-            }
+            self.withdraw(registration)
             self.updateRetryTimer()
+            self.updateRecheckTimer()
         }
     }
 
     public func restartAll() {
         queue.async {
-            // Its records go with the connection.
-            if let connection = self.connection { DNSServiceRefDeallocate(connection) }
-            self.connection = nil
-            self.records = [:]
-            self.registrations.values.forEach(self.start)
+            self.registrations.values.forEach(self.withdraw)
+            self.registrations.values.forEach { registration in
+                self.update(registration)
+                self.findRoute(for: registration)
+            }
+        }
+    }
+
+    public func recheckInterfaces() {
+        queue.async { self.recheck() }
+    }
+
+    // MARK: The interface
+
+    private func recheck() {
+        registrations.values.filter { $0.spec.target != .local }.forEach(findRoute)
+    }
+
+    /// Finds the interface to announce on and, when it is a new one, (re)starts
+    /// the registration there.
+    private func findRoute(for registration: Registration) {
+        switch registration.spec.target {
+        case .local:
+            apply(.own, to: registration)
+        case .ip(let address):
+            apply(lookup(address.text), to: registration)
+        case .hostname(let host):
+            registration.lookupsStarted += 1
+            let number = registration.lookupsStarted
+            let (resolve, lookup) = (resolve, lookup)
+            DispatchQueue.global(qos: .utility).async { [weak self, queue] in
+                let route = resolve(host).map(lookup) ?? .any
+                queue.async {
+                    // Not when cancelled, nor when a later lookup was faster.
+                    guard let self, self.registrations[registration.token] != nil,
+                          number > registration.lookupsApplied else { return }
+                    registration.lookupsApplied = number
+                    self.apply(route, to: registration)
+                }
+            }
+        }
+    }
+
+    private func apply(_ route: InterfaceRoute.Result, to registration: Registration) {
+        guard route != registration.route else { return }
+        withdraw(registration)
+        registration.route = route
+        start(registration)
+    }
+
+    private func withdraw(_ registration: Registration) {
+        registration.reset()
+        registration.route = nil
+        if let key = registration.recordKey {
+            registration.recordKey = nil
+            releaseRecord(key, user: registration.token)
+        }
+    }
+
+    private func updateRecheckTimer() {
+        if !registrations.values.contains(where: { $0.spec.target != .local }) {
+            recheckTimer?.cancel()
+            recheckTimer = nil
+        } else if recheckTimer == nil {
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.schedule(deadline: .now() + recheckInterval, repeating: recheckInterval)
+            timer.setEventHandler { [weak self] in self?.recheck() }
+            timer.resume()
+            recheckTimer = timer
         }
     }
 
     // MARK: The service record
 
+    /// Registers on the interface found, also again after a failure.
     private func start(_ registration: Registration) {
-        registration.deallocate()
-        registration.name = nil
-        registration.host = nil
-        registration.failure = nil
-
+        registration.reset()
         let spec = registration.spec
+        // All interfaces.
+        var interface: UInt32 = 0
+        if case .interface(let index) = registration.route { interface = index }
         let host: String?
-        switch spec.target {
+        switch registration.target {
         case .local:
             host = nil
         case .ip(let address):
             host = address.proxyLabel + ".local."
-            holdRecord(for: address, user: registration.token)
+            let key = RecordKey(address: address, interface: interface)
+            registration.recordKey = key
+            holdRecord(key, user: registration.token)
         case .hostname(let name):
             host = name + "."
         }
 
         var ref: DNSServiceRef?
-        var error = DNSServiceRegister(
-            &ref, 0, 0, spec.instance, "_tci._tcp", "local.", host, UInt16(spec.port).bigEndian, 0, nil,
+        var error = dns.register(
+            &ref, 0, interface, spec.instance, "_tci._tcp", "local.", host, UInt16(spec.port).bigEndian, 0, nil,
             { _, flags, error, name, _, _, context in
                 guard let context else { return }
                 let registration = Unmanaged<Registration>.fromOpaque(context).takeUnretainedValue()
@@ -136,8 +226,8 @@ public final class DNSSDPublisher: ServicePublishing, @unchecked Sendable {
             Unmanaged.passUnretained(registration).toOpaque())
         if error == kDNSServiceErr_NoError {
             registration.ref = ref
-            registration.socket = DNSServiceRefSockFD(ref)
-            error = DNSServiceSetDispatchQueue(ref, queue)
+            registration.socket = dns.socket(ref)
+            error = dns.setQueue(ref, queue)
         }
         if error != kDNSServiceErr_NoError {
             registration.failure = Failure(error)
@@ -166,7 +256,7 @@ public final class DNSSDPublisher: ServicePublishing, @unchecked Sendable {
     /// Sets `host`. For a local service only the daemon knows it: the name this
     /// device has elsewhere can be a different one.
     private func findHost(of registration: Registration, name: String) {
-        switch registration.spec.target {
+        switch registration.target {
         case .ip(let address):
             registration.host = address.proxyLabel + ".local"
             return
@@ -176,7 +266,7 @@ public final class DNSSDPublisher: ServicePublishing, @unchecked Sendable {
         case .local:
             break
         }
-        let error = DNSServiceResolve(
+        let error = dns.resolve(
             &registration.resolveRef, 0, 0, name, "_tci._tcp", "local.",
             { _, _, _, error, _, host, _, _, _, context in
                 guard let context else { return }
@@ -186,7 +276,7 @@ public final class DNSSDPublisher: ServicePublishing, @unchecked Sendable {
             },
             Unmanaged.passUnretained(registration).toOpaque())
         guard error == kDNSServiceErr_NoError,
-              DNSServiceSetDispatchQueue(registration.resolveRef, queue) == kDNSServiceErr_NoError
+              dns.setQueue(registration.resolveRef, queue) == kDNSServiceErr_NoError
         else { return hostFound(nil, for: registration) }
 
         registration.resolveCount += 1
@@ -219,8 +309,7 @@ public final class DNSSDPublisher: ServicePublishing, @unchecked Sendable {
     }
 
     private func record(of registration: Registration) -> AddressRecord? {
-        guard case .ip(let address) = registration.spec.target else { return nil }
-        return records[address]
+        registration.recordKey.flatMap { records[$0] }
     }
 
     private func report(_ state: PublishState, for registration: Registration) {
@@ -258,10 +347,10 @@ public final class DNSSDPublisher: ServicePublishing, @unchecked Sendable {
 
     // MARK: The proxy address records
 
-    /// One record serves every announcement of the same address.
-    private func holdRecord(for address: IPAddress, user: UUID) {
-        let record = records[address] ?? AddressRecord(address: address, publisher: self)
-        records[address] = record
+    /// One record serves every announcement of the same address and interface.
+    private func holdRecord(_ key: RecordKey, user: UUID) {
+        let record = records[key] ?? AddressRecord(key: key, publisher: self)
+        records[key] = record
         record.users.insert(user)
         guard record.ref == nil else { return }
         // New, or failed before: a new user is a reason to try again.
@@ -283,20 +372,20 @@ public final class DNSSDPublisher: ServicePublishing, @unchecked Sendable {
     private func register(_ record: AddressRecord) -> DNSServiceErrorType {
         if connection == nil {
             var ref: DNSServiceRef?
-            var error = DNSServiceCreateConnection(&ref)
+            var error = dns.createConnection(&ref)
             guard error == kDNSServiceErr_NoError else { return error }
             // Not available any more once the queue is set.
-            connectionSocket = DNSServiceRefSockFD(ref)
-            error = DNSServiceSetDispatchQueue(ref, queue)
+            connectionSocket = dns.socket(ref)
+            error = dns.setQueue(ref, queue)
             guard error == kDNSServiceErr_NoError else {
-                DNSServiceRefDeallocate(ref)
+                dns.deallocate(ref)
                 return error
             }
             connection = ref
         }
-        let address = record.address
-        let error = DNSServiceRegisterRecord(
-            connection, &record.ref, DNSServiceFlags(kDNSServiceFlagsUnique), 0, address.proxyLabel + ".local",
+        let address = record.key.address
+        let error = dns.registerRecord(
+            connection, &record.ref, DNSServiceFlags(kDNSServiceFlagsUnique), record.key.interface, address.proxyLabel + ".local",
             UInt16(address.isIPv6 ? kDNSServiceType_AAAA : kDNSServiceType_A), UInt16(kDNSServiceClass_IN),
             UInt16(address.bytes.count), address.bytes, 120,
             { connection, ref, _, error, context in
@@ -320,23 +409,23 @@ public final class DNSSDPublisher: ServicePublishing, @unchecked Sendable {
             record.isRegistered = true
             updateUsers(of: record)
         } else {
-            DNSServiceRemoveRecord(connection, ref, 0)
+            _ = dns.removeRecord(connection, ref, 0)
             fail(record, error)
         }
     }
 
-    private func releaseRecord(for address: IPAddress, user: UUID) {
-        guard let record = records[address] else { return }
+    private func releaseRecord(_ key: RecordKey, user: UUID) {
+        guard let record = records[key] else { return }
         record.users.remove(user)
         guard record.users.isEmpty else { return }
-        records[address] = nil
+        records[key] = nil
         guard let connection else { return }
         if records.isEmpty {
             // Takes the record along. An idle connection could die unnoticed.
-            DNSServiceRefDeallocate(connection)
+            dns.deallocate(connection)
             self.connection = nil
         } else if let ref = record.ref {
-            DNSServiceRemoveRecord(connection, ref, 0)
+            _ = dns.removeRecord(connection, ref, 0)
         }
     }
 
@@ -345,7 +434,7 @@ public final class DNSSDPublisher: ServicePublishing, @unchecked Sendable {
         record.isRegistered = false
         record.failure = Failure(error)
         if error == kDNSServiceErr_NameConflict {
-            record.failure?.message = "Another device on the network already uses the name \(record.address.proxyLabel).local for a different address. Turn off the other announcer, then turn this announcement off and on."
+            record.failure?.message = "Another device on the network already uses the name \(record.key.address.proxyLabel).local for a different address. Turn off the other announcer, then turn this announcement off and on."
         }
         updateUsers(of: record)
     }
@@ -358,8 +447,8 @@ public final class DNSSDPublisher: ServicePublishing, @unchecked Sendable {
         let lost = Array(records.values)
         lost.filter { $0 !== spared }.forEach { fail($0, error) }
         // Later, because this may run inside one of its callbacks.
-        queue.async {
-            DNSServiceRefDeallocate(connection)
+        queue.async { [dns] in
+            dns.deallocate(connection)
             withExtendedLifetime(lost) {}
         }
     }
@@ -399,7 +488,15 @@ private final class Registration {
     let token = UUID()
     let spec: ServiceSpec
     let onState: (PublishState) -> Void
+    private let dns: DNSSDCalls
     weak var publisher: DNSSDPublisher?
+    /// Nil until it is found.
+    var route: InterfaceRoute.Result?
+    /// The later of two overlapping lookups counts, whichever ends first.
+    var lookupsStarted = 0
+    var lookupsApplied = 0
+    /// The address record this uses.
+    var recordKey: RecordKey?
     var ref: DNSServiceRef?
     /// Kept for `breakService` only.
     var socket: Int32 = -1
@@ -412,35 +509,54 @@ private final class Registration {
     var failure: Failure?
     var reported: PublishState?
 
-    init(spec: ServiceSpec, onState: @escaping (PublishState) -> Void, publisher: DNSSDPublisher) {
+    init(spec: ServiceSpec, onState: @escaping (PublishState) -> Void, dns: DNSSDCalls,
+         publisher: DNSSDPublisher) {
         self.spec = spec
         self.onState = onState
+        self.dns = dns
         self.publisher = publisher
     }
 
+    /// What is announced: an address of this machine is announced as local.
+    var target: AnnounceTarget { route == .own ? .local : spec.target }
+
+    /// Withdraws the service and forgets what the daemon said about it.
+    func reset() {
+        deallocate()
+        name = nil
+        host = nil
+        failure = nil
+    }
+
     func deallocate() {
-        if let ref { DNSServiceRefDeallocate(ref) }
+        if let ref { dns.deallocate(ref) }
         ref = nil
         stopResolving()
     }
 
     func stopResolving() {
-        if let resolveRef { DNSServiceRefDeallocate(resolveRef) }
+        if let resolveRef { dns.deallocate(resolveRef) }
         resolveRef = nil
     }
 }
 
+private struct RecordKey: Hashable {
+    let address: IPAddress
+    /// 0: all.
+    let interface: UInt32
+}
+
 /// The A or AAAA record of one address, shared by its users.
 private final class AddressRecord {
-    let address: IPAddress
+    let key: RecordKey
     weak var publisher: DNSSDPublisher?
     var users: Set<UUID> = []
     var ref: DNSRecordRef?
     var isRegistered = false
     var failure: Failure?
 
-    init(address: IPAddress, publisher: DNSSDPublisher) {
-        self.address = address
+    init(key: RecordKey, publisher: DNSSDPublisher) {
+        self.key = key
         self.publisher = publisher
     }
 }
