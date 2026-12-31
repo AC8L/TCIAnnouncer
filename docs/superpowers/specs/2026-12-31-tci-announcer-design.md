@@ -113,7 +113,7 @@ machines are not affected. So:
 - It falls back to **all interfaces** when the name does not resolve, there
   is no route, or the interface found is loopback, point-to-point or does not
   do multicast.
-- The choice is made again every 60 seconds, and in the Apple app also when
+- The choice is made again at least every 60 seconds, and in the Apple app also when
   the network path changes. A different answer registers the announcement
   again on the new interface.
 - **local** announcements go to all interfaces (`dns_sd`, Avahi).
@@ -124,11 +124,22 @@ machines are not affected. So:
   responder owns can disagree with it, and on the measured Mac the library
   announced `Mac.local` (the kernel host name) although the machine's Bonjour
   name is different. A **local** announcement in the built-in responder is
-  therefore one registration per network interface that is up, does
-  multicast, is not loopback or point-to-point, and has an IPv4 address:
-  proxy host `tci-<that interface's IPv4 address>.local`, with that address,
-  registered on that interface only. Interfaces are looked at again every 60
-  seconds. With no such interface the announcement waits and says so.
+  therefore one registration on all interfaces under the program's own host
+  name, `tci-<machine>.local`, with no fixed address: the library then
+  answers with the addresses of the interface the question came in on.
+  `<machine>` is this machine's host name up to the first dot, lower-cased,
+  every character outside `a-z 0-9 -` replaced by `-`, leading and trailing
+  `-` removed, cut to 59 bytes; `host` when nothing is left.
+  It is registered again when the set of interfaces or their addresses
+  changes (looked at every 10 seconds, §5.1); an announcement that did not change
+  is left alone. With no usable interface the announcement waits and says so.
+  (One registration per interface with that interface's address was tried
+  first and measured wrong on Linux: the library answers a question on
+  whatever interface it arrives, so a client was handed the address of
+  another network.)
+- On Linux the library also answers questions for a one-interface
+  announcement that arrive on other interfaces. That is the behaviour from
+  before this rule and harms nothing there.
 
 ## 4. TCI probe (identical rules in Go and Swift)
 
@@ -198,8 +209,10 @@ and §4 are the contract that keeps the two alike.
   every 60 s, re-published when the address changes; not resolvable: the
   entry shows the error and is tried again every 15 s. It reads the network
   interfaces only when a service is registered, so the backend compares the
-  interface addresses every 10 s and registers everything again when they
-  change (a laptop that joins Wi-Fi after the program started). Record TTL
+  interface addresses every 10 s and, when they change (a laptop that joins
+  Wi-Fi after the program started), registers again what the change touches:
+  every local announcement, and a one-interface announcement whose route is
+  now different (§3 "Interfaces"). Record TTL
   120 s. A proxy host name (`tci-<ip>.local`) is not answered to a direct
   A / AAAA query; the address travels as an additional record with the SRV
   answer (Apple's resolver resolved it in our check).
