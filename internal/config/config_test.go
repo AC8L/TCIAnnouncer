@@ -85,6 +85,36 @@ func TestOpenCorruptFileIsErrorAndUntouched(t *testing.T) {
 	}
 }
 
+func TestOpenNewerVersionIsErrorAndUntouched(t *testing.T) {
+	for _, content := range []string{
+		`{"version":2,"announcements":[]}`,
+		`{"version":2,"announcements":{"a new":"shape"}}`,
+	} {
+		path := filepath.Join(t.TempDir(), "config.json")
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(path); err == nil || !strings.Contains(err.Error(), "newer version") {
+			t.Errorf("Open(%s) error = %v, want one saying a newer version wrote it", content, err)
+		}
+		if b, err := os.ReadFile(path); err != nil || string(b) != content {
+			t.Errorf("file = %q, %v; want it unchanged", b, err)
+		}
+	}
+}
+
+func TestOpenWithoutVersionIsVersionOne(t *testing.T) {
+	for _, content := range []string{`{"announcements":[]}`, `{"version":0}`, `{"version":1}`} {
+		path := filepath.Join(t.TempDir(), "config.json")
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := open(t, path).Get().Version; got != 1 {
+			t.Errorf("Open(%s): version = %d, want 1", content, got)
+		}
+	}
+}
+
 func TestAddPersistsAndAssignsID(t *testing.T) {
 	s, path := newStore(t)
 	got := add(t, s, Announcement{Name: " FLEX ", Host: " 192.168.1.50 ", Port: 40001, Enabled: true})
@@ -102,10 +132,12 @@ func TestAddPersistsAndAssignsID(t *testing.T) {
 
 func TestEmptyHostIsStoredAsLocalhost(t *testing.T) {
 	s, _ := newStore(t)
-	a := entry("FLEX")
-	a.Host = ""
-	if got := add(t, s, a); got.Host != "localhost" {
-		t.Fatalf("Host = %q, want localhost", got.Host)
+	for i, host := range []string{"", "  ", ".", "[]"} {
+		a := entry("radio " + strconv.Itoa(i))
+		a.Host = host
+		if got := add(t, s, a); got.Host != "localhost" {
+			t.Errorf("host %q stored as %q, want localhost", host, got.Host)
+		}
 	}
 }
 

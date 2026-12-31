@@ -46,13 +46,21 @@ func (t Target) String() string {
 
 var errPortInHost = errors.New("leave the port out of the host: the port goes in its own field")
 
-// Classify turns what the user typed in the host field into a Target.
-func Classify(host string) (Target, error) {
+// normalize trims spaces, one pair of surrounding brackets and one trailing dot.
+func normalize(host string) string {
 	h := strings.TrimSpace(host)
 	if len(h) >= 2 && h[0] == '[' && h[len(h)-1] == ']' {
 		h = h[1 : len(h)-1]
 	}
-	h = strings.TrimSuffix(h, ".")
+	return strings.TrimSuffix(h, ".")
+}
+
+// IsEmpty reports whether nothing is left of host once it is normalised.
+func IsEmpty(host string) bool { return normalize(host) == "" }
+
+// Classify turns what the user typed in the host field into a Target.
+func Classify(host string) (Target, error) {
+	h := normalize(host)
 	if h == "" || strings.ToLower(h) == "localhost" {
 		return Target{Kind: Local}, nil
 	}
@@ -135,7 +143,11 @@ func allDigits(s string) bool {
 
 // ProxyLabel is the first label of the proxy host record for ip.
 func ProxyLabel(ip netip.Addr) string {
-	return "tci-" + strings.NewReplacer(".", "-", ":", "-").Replace(ip.String())
+	label := "tci-" + strings.NewReplacer(".", "-", ":", "-").Replace(ip.String())
+	if strings.HasSuffix(label, "-") { // the address ends in "::"
+		label += "0"
+	}
+	return label
 }
 
 // ValidatePort checks that port is a usable TCP port.

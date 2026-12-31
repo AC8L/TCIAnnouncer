@@ -35,7 +35,7 @@ trailing dot.
 | Input | Kind | What is published |
 |---|---|---|
 | empty, `localhost` (any case), a loopback IP (`127.0.0.0/8`, `::1`) | **local** | An ordinary registration: the SRV target is this machine's own mDNS host name, and the system answers its addresses. |
-| any other IP literal (v4 or v6; IPv4-mapped v6 is unmapped to v4) | **ip** | A proxy host record `tci-<ip>.local` (A or AAAA) with the IP, where `<ip>` is the canonical text of the address with every `.` and `:` replaced by `-`; the SRV target is that name. |
+| any other IP literal (v4 or v6; IPv4-mapped v6 is unmapped to v4) | **ip** | A proxy host record `tci-<ip>.local` (A or AAAA) with the IP, where `<ip>` is the canonical text of the address with every `.` and `:` replaced by `-`; the SRV target is that name. A label that would end in `-` (an address ending in `::`) gets `0` appended. |
 | a host name | **hostname** | The SRV target is the name itself. No address record: whoever owns the name answers for it. A name with no dot gets `.local` appended. Stored lower-case. |
 
 Rejected with a message that says why: an IPv6 zone (`fe80::1%en0`), the
@@ -52,6 +52,7 @@ Test vectors (both implementations carry all of them):
 | `` / ` localhost ` / `LOCALHOST` / `127.0.0.1` / `127.5.6.7` / `::1` / `[::1]` | local |
 | `192.168.1.50` | ip, proxy label `tci-192-168-1-50` |
 | `fe80::1` | ip, proxy label `tci-fe80--1` |
+| `2001:db8::` | ip, proxy label `tci-2001-db8--0` |
 | `2001:DB8::10` and `[2001:db8::10]` | ip `2001:db8::10`, proxy label `tci-2001-db8--10` |
 | `::ffff:192.168.1.5` | ip `192.168.1.5`, proxy label `tci-192-168-1-5` |
 | `flexpad` | hostname `flexpad.local` |

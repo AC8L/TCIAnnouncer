@@ -62,7 +62,8 @@ func DefaultPath() (string, error) {
 }
 
 // Open reads the config at path. A missing file is an empty config; a file
-// that does not parse is an error and is left as it is.
+// that does not parse, or that a newer version of the program wrote, is an
+// error and is left as it is.
 func Open(path string) (*Store, error) {
 	s := &Store{path: path}
 	b, err := os.ReadFile(path)
@@ -71,6 +72,13 @@ func Open(path string) (*Store, error) {
 	case err != nil:
 		return nil, fmt.Errorf("cannot read the settings file: %w", err)
 	default:
+		// The version first: a newer format may not parse as this one.
+		var head struct {
+			Version int `json:"version"`
+		}
+		if json.Unmarshal(b, &head) == nil && head.Version > version {
+			return nil, fmt.Errorf("the settings file %s was written by a newer version of this program: update the program, or name another file with --config", path)
+		}
 		if err := json.Unmarshal(b, &s.cfg); err != nil {
 			return nil, fmt.Errorf("the settings file %s is damaged, repair or remove it: %w", path, err)
 		}
@@ -159,7 +167,7 @@ func (s *Store) check(a Announcement) (Announcement, error) {
 	if _, err := target.Classify(a.Host); err != nil {
 		return a, &ValidationError{Field: "host", Msg: err.Error()}
 	}
-	if a.Host == "" {
+	if target.IsEmpty(a.Host) {
 		a.Host = "localhost"
 	}
 	if err := target.ValidatePort(a.Port); err != nil {

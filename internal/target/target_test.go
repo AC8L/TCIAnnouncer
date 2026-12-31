@@ -28,6 +28,8 @@ func TestClassify(t *testing.T) {
 		{in: "[::1]", kind: Local},
 		{in: "192.168.1.50", kind: IP, ip: "192.168.1.50", label: "tci-192-168-1-50"},
 		{in: "fe80::1", kind: IP, ip: "fe80::1", label: "tci-fe80--1"},
+		{in: "2001:db8::", kind: IP, ip: "2001:db8::", label: "tci-2001-db8--0"},
+		{in: "fe80::", kind: IP, ip: "fe80::", label: "tci-fe80--0"},
 		{in: "2001:DB8::10", kind: IP, ip: "2001:db8::10", label: "tci-2001-db8--10"},
 		{in: "[2001:db8::10]", kind: IP, ip: "2001:db8::10", label: "tci-2001-db8--10"},
 		{in: "::ffff:192.168.1.5", kind: IP, ip: "192.168.1.5", label: "tci-192-168-1-5"},
