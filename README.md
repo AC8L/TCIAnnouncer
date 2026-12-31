@@ -41,7 +41,7 @@ Some TCI servers, such as SmartSDR for Mac and SmartSDR for iOS, do not announce
 
 It only announces. It never carries TCI traffic: your program connects straight to the TCI server.
 
-**Status:** new. RadioMail 2 has not yet been seen listing an announcement from it. See [What was tested](#what-was-tested).
+**Status:** new. RadioMail 2 on a Mac has connected to SmartSDR for Mac through an announcement from the Mac app. That is the only test with a real TCI program so far. See [What was tested](#what-was-tested).
 
 ## Which one do I run
 
@@ -169,7 +169,7 @@ On Linux (package `avahi-utils`):
 avahi-browse -rt _tci._tcp
 ```
 
-Then open RadioMail 2 or JS8Call-Mobile and look for the name. This last step has not been tried yet. JS8Call-Mobile also lets you type the server's address and port by hand.
+Then open RadioMail 2 or JS8Call-Mobile and look for the name. This last step has been tried once, with RadioMail 2 on a Mac. JS8Call-Mobile also lets you type the server's address and port by hand.
 
 ## Limits
 
@@ -270,7 +270,7 @@ For a real iPhone or iPad, open `apple/TCIAnnouncer.xcodeproj` and set your own 
 
 ## What was tested
 
-"Mac" is one Apple silicon Mac. Bonjour was checked with `dns-sd`, `avahi-browse`, `avahi-resolve` and a small test client of our own, not with a real TCI program.
+"Mac" is one Apple silicon Mac. Bonjour was checked with `dns-sd`, `avahi-browse`, `avahi-resolve` and a small test client of our own. Only the RadioMail 2 row is a test with a real TCI program.
 
 The one-interface rule was added late. The rows for the iOS app, the first row for the Mac app and the Linux run of the Go tests are from before it. The rows for the iOS app, the first row for the Mac app and the "opened the Finder way" row are from before the **Delete** button in the edit window. The Release builds and the "Mac app serving a client" row were run on the final code.
 
@@ -289,6 +289,7 @@ The one-interface rule was added late. The rows for the iOS app, the first row f
 | Web page | Chromium, desktop and narrow screen, keyboard only | worked |
 | Mac app | started with a test entry; `dns-sd -B`, `-L` | listed, resolved, gone after quit |
 | Mac app serving a client on the same Mac | the built Release app, started from Terminal. A local entry and an entry for the Mac's own address; an entry for the router | the first two got SmartSDR's greeting. The third connected through the LAN interface and was listed on that interface only. Nothing was listed after quit |
+| RadioMail 2 on the same Mac | by hand, by the author: the Mac app announced SmartSDR for Mac (port 40001), and RadioMail 2 made an ARDOP connection on 40 m through that server. Afterwards the Mac's system log was read | worked, as the author reports. The log shows RadioMail browsing `_tci._tcp` and, within two seconds, connecting to the announced host name and port: two short connections, then three longer ones, the longest about three minutes. The log does not show what was sent |
 | Mac app opened the Finder way | the same build with a fresh bundle identifier | showed its window and announced |
 | iOS app, announcing | iPhone Simulator, started with a test entry; `dns-sd -B`, `-L` | listed, resolved |
 | iOS app, screens | a separate UI test in the Simulator: add, test, edit, off and on, delete (Bonjour not checked after each step) | worked |
@@ -309,7 +310,8 @@ The one-interface rule was added late. The rows for the iOS app, the first row f
 - The settings page opened from another device. The rules for that were tested on one computer.
 - Launch at Login and the Mac menu bar item, by hand.
 - A real change of network (Wi-Fi to Ethernet) while announcing.
-- RadioMail 2 and JS8Call-Mobile actually listing an announcement. Only the tools and test client named above were used.
+- JS8Call-Mobile listing an announcement.
+- RadioMail 2 on an iPhone or iPad, RadioMail 2 with the `tci-announcer` program as the announcer, and RadioMail 2 with the TCI server on another machine. The one RadioMail 2 test was on a single Mac, with the Mac app.
 - Announcing a TCI server that runs on a second real machine.
 - The program opening your browser by itself.
 - A real restart of the Mac's Bonjour service (`mDNSResponder`).
