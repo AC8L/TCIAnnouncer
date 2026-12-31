@@ -10,6 +10,9 @@ const typed = new Set(); // fields of the add form the user has typed in
 let editing = null; // id of the entry in the form, or null when adding
 let draft = null; // the add form, kept while an entry is edited
 let busy = false; // a save is on its way
+let saved = false; // something has been saved since the page was loaded
+let detectedPort = null; // port of the local server the note is about
+const addedHere = new Set(); // ports of this computer added from this page
 
 // call sends one request. It throws when the program does not answer.
 async function call(method, path, body) {
@@ -25,6 +28,7 @@ async function call(method, path, body) {
     text = await response.text();
   } catch (error) {
     $("offline").hidden = false;
+    $("state-error").hidden = true;
     throw error;
   }
   let data = {};
@@ -54,10 +58,12 @@ async function refresh() {
   } catch {
     return; // the offline line is up; the next round tries again
   }
-  if (number <= shown || !answer.ok) return;
+  if (number <= shown) return;
   shown = number;
   $("offline").hidden = true;
-  show(answer.data);
+  const good = answer.ok && Array.isArray(answer.data.announcements);
+  $("state-error").hidden = good;
+  if (good) show(answer.data);
 }
 
 // changed is for after a change: what was asked before it is out of date.
@@ -112,10 +118,22 @@ function addRow(id) {
   return row;
 }
 
+// An IPv6 address needs brackets to stand apart from the port.
+function bracketed(host) {
+  return /^[0-9a-f]*:[0-9a-f]*:[0-9a-f:.]*(%.+)?$/i.test(host) ? `[${host}]` : host;
+}
+
+// rowError puts a refusal in the row it is about. The next state replaces it.
+function rowError(row, data) {
+  shown = asked; // an answer already on its way would wipe it at once
+  row.element.dataset.state = "error";
+  setText(row.status, sentence(data.error || "That did not work. Try again."));
+}
+
 function updateRow(row, entry) {
   row.entry = entry;
   setText(row.name, entry.name);
-  setText(row.address, `${entry.host || "localhost"}:${entry.port}`);
+  setText(row.address, `${bracketed(entry.host || "localhost")}:${entry.port}`);
   setText(row.label, `Announce ${entry.name}`);
   row.edit.setAttribute("aria-label", `Edit ${entry.name}`);
   row.remove.setAttribute("aria-label", `Delete ${entry.name}`);
@@ -140,19 +158,21 @@ function updateRow(row, entry) {
 async function toggle(row) {
   const { id, name, host, port } = row.entry;
   row.busy = true;
+  let refusal = null;
   try {
     const answer = await call("PUT", `/api/announcements/${encodeURIComponent(id)}`,
       { name, host, port, enabled: row.toggle.checked });
     // Take the answer now: the next state is a moment away, and the switch
     // must not jump back meanwhile.
     if (answer.ok) row.entry = { ...row.entry, enabled: answer.data.enabled };
-    else showError(answer.data);
+    else refusal = answer.data;
   } catch {
     // The offline line says why; the switch goes back below.
   }
   row.busy = false;
   row.toggle.checked = row.entry.enabled;
-  await changed();
+  if (refusal) rowError(row, refusal);
+  else await changed();
 }
 
 async function remove(row) {
@@ -163,7 +183,7 @@ async function remove(row) {
   try {
     const answer = await call("DELETE", `/api/announcements/${encodeURIComponent(id)}`);
     if (!answer.ok && answer.status !== 404) {
-      showError(answer.data);
+      rowError(row, answer.data);
       return;
     }
   } catch {
@@ -227,7 +247,26 @@ function setMode(id) {
   setText($("form-title"), id ? "Edit a TCI server" : "Add a TCI server");
   setText($("f-save"), id ? "Save" : "Announce");
   $("f-cancel").hidden = !id;
-  $("detected-note").hidden = Boolean(id) || !$("detected-found").textContent;
+  showNote();
+}
+
+// The note offers a server: not while editing, and not once it has been added.
+function showNote() {
+  $("detected-note").hidden =
+    Boolean(editing) || detectedPort === null || addedHere.has(detectedPort);
+}
+
+function emptyForm() {
+  return { name: "", host: "", port: "40001" };
+}
+
+// holds reports whether form values are still the ones that were sent.
+function holds(v, sent) {
+  return Object.keys(fields).every((key) => v[key] === sent[key]);
+}
+
+function isThisComputer(host) {
+  return ["", "localhost", "127.0.0.1", "::1", "[::1]"].includes(host.trim().toLowerCase());
 }
 
 function startEdit(entry) {
@@ -249,6 +288,7 @@ async function save(event) {
   if (busy) return;
   clearMessages();
   const id = editing;
+  const sent = values();
   const body = {
     name: fields.name.value,
     host: fields.host.value,
@@ -265,14 +305,22 @@ async function save(event) {
       showError(answer.data);
       return;
     }
-    if (editing !== id) {
-      // The user has moved on to another entry: leave the form to them.
-    } else if (id) {
+    saved = true;
+    // The user may have typed on, or turned to another entry, while the
+    // request was on its way: only what was sent is cleared.
+    if (!id) {
+      if (isThisComputer(body.host)) addedHere.add(body.port);
+      showNote();
+      if (editing) {
+        typed.clear();
+        if (holds(draft, sent)) draft = emptyForm();
+      } else if (holds(values(), sent)) {
+        typed.clear();
+        fill(emptyForm());
+      }
+    } else if (editing === id && holds(values(), sent)) {
       endEdit();
       if (rows.has(id)) rows.get(id).edit.focus();
-    } else {
-      typed.clear();
-      fill({ name: "", host: "", port: "40001" });
     }
     await changed();
   } catch {
@@ -309,7 +357,10 @@ async function test() {
     return;
   }
   setText(result, `TCI server found: ${found.device} (${found.protocol} ${found.version})`);
-  if (!fields.name.value) fields.name.value = found.suggestedName;
+  if (!fields.name.value) {
+    fields.name.value = found.suggestedName;
+    if (!editing) typed.add("name"); // a late detection must leave it
+  }
 }
 
 async function detect() {
@@ -322,13 +373,17 @@ async function detect() {
   const server = answer.ok && answer.data.found.find((s) => !s.alreadyAnnounced);
   if (!server) return;
 
-  // The add form may be waiting behind an edit.
-  const target = editing ? draft : values();
-  const prefill = { name: server.suggestedName, host: "localhost", port: String(server.port) };
-  for (const key in prefill) {
-    if (!typed.has(key)) target[key] = prefill[key];
+  // Detection takes a while. A user who has typed a host, or saved something,
+  // has moved on: offering is then left to the note.
+  if (!saved && !typed.has("host")) {
+    // The add form may be waiting behind an edit.
+    const target = editing ? draft : values();
+    const prefill = { name: server.suggestedName, host: "localhost", port: String(server.port) };
+    for (const key in prefill) {
+      if (!typed.has(key)) target[key] = prefill[key];
+    }
+    if (!editing) fill(target);
   }
-  if (!editing) fill(target);
 
   setText($("detected-found"),
     `Found ${server.device} on this computer (TCI on port ${server.port}).`);
@@ -338,7 +393,8 @@ async function detect() {
       "through the announcement. Allow network connections in the TCI program.");
     $("detected-warning").hidden = false;
   }
-  $("detected-note").hidden = Boolean(editing);
+  detectedPort = server.port;
+  showNote();
 }
 
 for (const key in fields) {
@@ -361,6 +417,5 @@ async function poll() {
   setTimeout(poll, 3000);
 }
 
-// The list comes first, so that detection knows nothing the list does not show.
 poll();
 detect();
