@@ -54,6 +54,13 @@ It only announces. It never carries TCI traffic: your program connects straight 
 
 The announcer does not have to run on the same machine as the TCI server. Both must be reachable on your local network.
 
+TCI Announcer comes in two forms that do the same job:
+
+- **The app** (TCI Announcer) is for the Mac, iPhone and iPad. It has its own window.
+- **The program** (`tci-announcer`, on Windows `tci-announcer.exe`) is for Windows, Linux and the Raspberry Pi. It has no window of its own: you start it and keep it running, and its settings are a page in your web browser.
+
+The program is also built for the Mac. The Releases page calls that one "the program without the app". Most Mac users want the app. See [Mac: the program without the app](#mac-the-program-without-the-app).
+
 Download the Mac app, or the program for Windows, Linux and the Raspberry Pi, from the [Releases page](https://github.com/AC8L/TCIAnnouncer/releases/latest). Each download is an archive with one folder. The iPhone and iPad app is not there: you build it yourself with Xcode. Nothing is signed with a developer certificate.
 
 ## Quick start
@@ -72,6 +79,26 @@ To build the app yourself instead, run `make apple-build` with Xcode installed. 
 If another copy of the app has run on this Mac before (an earlier build, or a download after your own build), macOS may hold the new one when you open it from Finder: no window, and nothing is announced. Look for a system question and answer it. See [Mac: first start after a rebuild](#mac-first-start-after-a-rebuild).
 
 Closing the window does not stop the app. It keeps announcing, with an icon in the menu bar. The menu there has **Open TCI Announcer**, **Launch at Login** and **Quit**. To delete an announcement, click **Edit**, then **Delete**, or right-click it.
+
+### Mac: the program without the app
+
+The Releases page also has `tci-announcer` for the Mac, in the `macos-arm64` (Apple silicon) and `macos-amd64` (Intel) archives. It is the same program as for Windows and Linux. It is not a part of the app, and the app does not need it. You need only one of the two.
+
+Use it instead of the app if the Mac has no screen and you reach it by remote login, if you want to start the announcer from a script, or if you prefer a web page.
+
+1. Download the archive for your Mac and unpack it.
+2. In Terminal, go to the unpacked folder and run `./tci-announcer`. Keep that Terminal window open: the program announces only while it runs.
+3. If the settings page does not open by itself, open `http://127.0.0.1:8737/`. Fill in [the form](#the-form) and click **Announce**.
+
+macOS may refuse to start a downloaded copy, because the program is not signed with a developer certificate. If it does, run `xattr -d com.apple.quarantine tci-announcer` in the unpacked folder and start it again. This was not tried with a downloaded copy.
+
+What is different from the app:
+
+- No window, no menu bar icon and no **Launch at Login**.
+- It keeps its own list of announcements, in its own [settings file](#options). It does not see the app's list, and the app does not see its list. Do not announce the same server from both.
+- It announces with its built-in responder, not through the Mac's own Bonjour service as the app does. So it does not rename an announcement when another device already uses the name. See [Limits](#limits).
+- It needs macOS 13 or newer, like the app.
+- The RadioMail 2 test was made with the app. The program has not been tried with a real TCI program.
 
 ### iPhone and iPad
 
