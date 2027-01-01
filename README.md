@@ -104,9 +104,21 @@ What is different from the app:
 
 ### iPhone and iPad
 
-1. Open `apple/TCIAnnouncer.xcodeproj` in Xcode.
-2. Under Signing & Capabilities, choose your own team. You may also need to change the bundle identifier to one of your own. Then select your device and press Run. (This has only been run in the Simulator, never on a real device.)
-3. Allow local network access when iOS asks. Then tap **Announce it**, or **+** to add a server. To delete an announcement, tap it and then **Delete**, or swipe it.
+The Releases page has no iPhone or iPad app: Apple does not let an app be installed on a phone from a download like this. You build it on a Mac and put it on your own device. You need a Mac with Xcode, an Apple ID, a cable, and a device with iOS 16 or newer.
+
+1. Get the source: on the [Releases page](https://github.com/AC8L/TCIAnnouncer/releases/latest), download **Source code (zip)** and unpack it.
+2. Open `apple/TCIAnnouncer.xcodeproj` in Xcode.
+3. In Xcode, open Settings, then Accounts, and sign in with your Apple ID.
+4. Click **TCIAnnouncer** at the top of the list on the left, select the target **TCIAnnouncer**, and open Signing & Capabilities. Choose your own team. If Xcode says the bundle identifier is not available, change it to one of your own, for example with your call sign in it.
+5. Connect the iPhone or iPad to the Mac with the cable and unlock it. Tap **Trust** if it asks about this computer.
+6. On the device, open Settings, then Privacy & Security, then Developer Mode. Turn it on and restart when it asks. The switch appears only after the device has been connected to Xcode.
+7. In Xcode, choose your device at the top of the window and press Run.
+8. If iOS refuses to open the app because the developer is not trusted, open Settings on the device, then General, then VPN & Device Management. Tap your Apple ID there and trust it. Then open the app again.
+9. Allow local network access when iOS asks. Then tap **Announce it**, or **+** to add a server. To delete an announcement, tap it and then **Delete**, or swipe it.
+
+With a free Apple ID, the app stops opening after 7 days. Press Run in Xcode again to renew it. With a paid Apple developer account it lasts a year.
+
+Steps 3 to 8 and the 7 days were not tried: the app has only run in the Simulator, never on a real device. They are Apple's usual steps for putting your own app on a device.
 
 If TCI Announcer and the program that needs it are on the same device, turn on **Keep announcing in background**. See [iPhone and iPad limits](#iphone-and-ipad-limits).
 
