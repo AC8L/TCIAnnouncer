@@ -41,7 +41,7 @@ Some TCI servers, such as SmartSDR for Mac and SmartSDR for iOS, do not announce
 
 It only announces. It never carries TCI traffic: your program connects straight to the TCI server.
 
-**Status:** new. RadioMail 2 on a Mac has connected to SmartSDR for Mac through an announcement from the Mac app. That is the only test with a real TCI program so far. See [What was tested](#what-was-tested).
+**Status:** new. RadioMail 2 and JS8Call-Mobile, both on a Mac, have connected to SmartSDR for Mac through an announcement from the Mac app. Those are the only tests with real TCI programs so far. See [What was tested](#what-was-tested).
 
 ## Which one do I run
 
@@ -68,7 +68,7 @@ Download the Mac app, or the program for Windows, Linux and the Raspberry Pi, fr
 ### Mac
 
 1. From the [Releases page](https://github.com/AC8L/TCIAnnouncer/releases/latest), download the `tci-announcer-app` zip. Unpack it and move **TCI Announcer** to your Applications folder.
-2. Double-click it. The app is not signed with an Apple developer certificate, so macOS refuses the first time. Close the message, open System Settings, then Privacy & Security, scroll down and click **Open Anyway**. Opening a downloaded copy was not tried; this is how macOS treats any unsigned app.
+2. Double-click it. The app is not signed with an Apple developer certificate, so macOS refuses the first time. Close the message, open System Settings, then Privacy & Security, scroll down and click **Open Anyway**. The author opened a downloaded copy this way.
 3. If no window appears, click the menu bar icon, then **Open TCI Announcer**.
 4. Start your TCI server, then switch to the app. It shows "Found ... on this device". Click **Announce it**, check the fields, and click **Announce**.
 
@@ -100,7 +100,7 @@ What is different from the app:
 - It keeps its own list of announcements, in its own [settings file](#options). It does not see the app's list, and the app does not see its list. Do not announce the same server from both.
 - It announces with its built-in responder, not through the Mac's own Bonjour service as the app does. So it does not rename an announcement when another device already uses the name. See [Limits](#limits).
 - It needs macOS 13 or newer, like the app.
-- The RadioMail 2 test was made with the app. The program has not been tried with a real TCI program.
+- The RadioMail 2 and JS8Call-Mobile tests were made with the app. The program has not been tried with a real TCI program.
 
 ### iPhone and iPad
 
@@ -205,7 +205,7 @@ On Linux (package `avahi-utils`):
 avahi-browse -rt _tci._tcp
 ```
 
-Then open RadioMail 2 or JS8Call-Mobile and look for the name. This last step has been tried once, with RadioMail 2 on a Mac. JS8Call-Mobile also lets you type the server's address and port by hand.
+Then open RadioMail 2 or JS8Call-Mobile and look for the name. This last step has been tried with RadioMail 2 and with JS8Call-Mobile, both on a Mac. JS8Call-Mobile also lets you type the server's address and port by hand.
 
 ## Limits
 
@@ -306,7 +306,7 @@ For a real iPhone or iPad, open `apple/TCIAnnouncer.xcodeproj` and set your own 
 
 ## What was tested
 
-"Mac" is one Apple silicon Mac. Bonjour was checked with `dns-sd`, `avahi-browse`, `avahi-resolve` and a small test client of our own. Only the RadioMail 2 row is a test with a real TCI program.
+"Mac" is one Apple silicon Mac. Bonjour was checked with `dns-sd`, `avahi-browse`, `avahi-resolve` and a small test client of our own. Only the RadioMail 2 and JS8Call-Mobile rows are tests with a real TCI program.
 
 The one-interface rule was added late. The rows for the iOS app, the first row for the Mac app and the Linux run of the Go tests are from before it. The rows for the iOS app, the first row for the Mac app and the "opened the Finder way" row are from before the **Delete** button in the edit window. The Release builds and the "Mac app serving a client" row were run on the final code.
 
@@ -326,6 +326,7 @@ The one-interface rule was added late. The rows for the iOS app, the first row f
 | Mac app | started with a test entry; `dns-sd -B`, `-L` | listed, resolved, gone after quit |
 | Mac app serving a client on the same Mac | the built Release app, started from Terminal. A local entry and an entry for the Mac's own address; an entry for the router | the first two got SmartSDR's greeting. The third connected through the LAN interface and was listed on that interface only. Nothing was listed after quit |
 | RadioMail 2 on the same Mac | by hand, by the author: the Mac app announced SmartSDR for Mac (port 40001), and RadioMail 2 made an ARDOP connection on 40 m through that server. Afterwards the Mac's system log was read | worked, as the author reports. The log shows RadioMail browsing `_tci._tcp` and, within two seconds, connecting to the announced host name and port: two short connections, then three longer ones, the longest about three minutes. The log does not show what was sent |
+| JS8Call-Mobile on the same Mac | by hand, by the author: the Mac app from release 0.1.0 announced SmartSDR for Mac with a FlexRadio (port 40001), and JS8Call-Mobile was used with that server. Afterwards the Mac's system log was read | worked, as the author reports. The log shows JS8Call-Mobile browsing `_tci._tcp` for 16 seconds and, one second later, connecting by host name to port 40001 for 27 seconds. An earlier connection of 5 seconds went to an IP address and came before the browsing, so it did not come from the announcement. The log does not show what was sent |
 | Mac app opened the Finder way | the same build with a fresh bundle identifier | showed its window and announced |
 | iOS app, announcing | iPhone Simulator, started with a test entry; `dns-sd -B`, `-L` | listed, resolved |
 | iOS app, screens | a separate UI test in the Simulator: add, test, edit, off and on, delete (Bonjour not checked after each step) | worked |
@@ -334,12 +335,12 @@ The one-interface rule was added late. The rows for the iOS app, the first row f
 | Automatic checks on GitHub (CI) | the Go tests on Linux, Windows and macOS, `make dist`, the Avahi script, `make apple-test` and both app builds. The real Bonjour tests are switched off there, except in the Avahi script | passed |
 | Downloads of release 0.1.0 | downloaded from the Releases page and compared with `SHA256SUMS`. Before upload: the Apple silicon Mac program asked for its version; the three Linux programs started in Debian containers (the `armv6` one in an ARMv7 container) | checksums matched; version 0.1.0; each Linux program printed its settings page address. The page was not opened there |
 | Mac app in release 0.1.0 | the zip unpacked again on the Mac; `codesign --verify`, `spctl --assess`. The app was not started | version 0.1.0, for Apple silicon and Intel; the "Sign to Run Locally" signature is valid; macOS's check of downloaded apps rejects it, so the first start needs **Open Anyway** |
+| Mac app from release 0.1.0 after a download | by hand, by the author: downloaded with Safari, moved to Applications, opened with **Open Anyway**. Checked afterwards: the program file inside is identical to the one in the zip, it still carries the download mark, the app was running, and `dns-sd -B` listed its announcement | opened, ran and announced. It is the copy JS8Call-Mobile connected through |
 
 ### Not tested
 
 - The program started on Windows, including the one-interface choice there. Only the Go tests ran on Windows (on GitHub), without the real Bonjour tests.
 - The Windows programs and the Intel Mac program from the release: they were built and never run. A Mac program opened after a download: macOS may block it, because it is not signed.
-- The Mac app from the release opened after a download, and the **Open Anyway** steps.
 - A real Raspberry Pi. The Avahi path ran in a Debian arm64 container. The 32-bit ARM program was only started, in a container.
 - A real iPhone or iPad (Simulator only), and an iPad layout.
 - The iOS local network permission question, and keeping announcements alive in the background.
@@ -348,8 +349,7 @@ The one-interface rule was added late. The rows for the iOS app, the first row f
 - The settings page opened from another device. The rules for that were tested on one computer.
 - Launch at Login and the Mac menu bar item, by hand.
 - A real change of network (Wi-Fi to Ethernet) while announcing.
-- JS8Call-Mobile listing an announcement.
-- RadioMail 2 on an iPhone or iPad, RadioMail 2 with the `tci-announcer` program as the announcer, and RadioMail 2 with the TCI server on another machine. The one RadioMail 2 test was on a single Mac, with the Mac app.
+- RadioMail 2 or JS8Call-Mobile on an iPhone or iPad, either of them with the `tci-announcer` program as the announcer, and either of them with the TCI server on another machine. Both tests were on a single Mac, with the Mac app.
 - Announcing a TCI server that runs on a second real machine.
 - The program opening your browser by itself.
 - A real restart of the Mac's Bonjour service (`mDNSResponder`).
