@@ -74,6 +74,8 @@ Download the Mac app, or the program for Windows, Linux and the Raspberry Pi, fr
 
 If you do not see "Found", click **+** and fill in the form yourself.
 
+You do step 4 once. The app saves the announcement and announces it again every time it starts, before any window opens, with nothing to click. To have the app start by itself when you log in, turn on **Launch at Login** in the menu bar menu.
+
 To build the app yourself instead, run `make apple-build` with Xcode installed. The app is then in `build/apple/Build/Products/Release`.
 
 If another copy of the app has run on this Mac before (an earlier build, or a download after your own build), macOS may hold the new one when you open it from Finder: no window, and nothing is announced. Look for a system question and answer it. See [Mac: first start after a rebuild](#mac-first-start-after-a-rebuild).
@@ -139,6 +141,10 @@ Type only the host in Host: no `ws://`, and no port.
 **Prefilled:** the program looks for a TCI server on this computer, on ports 40001, 50001, 40002 and 50002. If it finds one, the form is filled in for you. The web page looks only when the page loads. The app looks when it starts and when you switch back to it, and shows "Found" only while the list is empty. If you started your TCI program later, reload the page, or switch back to the app. Nothing is announced until you click **Announce**. If it says the server only listens on the loopback address, turn on network connections in your TCI program.
 
 Looking and testing only open a connection and close it. They send no TCI command, so they do not change your radio.
+
+**Saved:** your announcements are saved. The app and the program announce them again every time they start, with nothing to click. To stop announcing one without deleting it, switch it off.
+
+The announcer does not watch the TCI server. If you close the server, the announcement stays: your TCI program still lists the name, but cannot connect.
 
 ## A server on another machine
 
